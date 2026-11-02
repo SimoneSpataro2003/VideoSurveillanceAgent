@@ -16,6 +16,7 @@ from ..model.types import Area, PerceptionFrame
 
 if TYPE_CHECKING:
     from ..logging.events import EventLogger
+    from ..vlm.service import VisualReasoner
 
 
 class Perception:
@@ -26,11 +27,15 @@ class Perception:
         yolo_device: str,
         areas: list[Area] | None = None,
         logger: EventLogger | None = None,
+        vlm: VisualReasoner | None = None,  # <--- VLM opzionale per fallback
     ) -> None:
         self._manual_areas = list(areas) if areas else []
         self._last_known_door_polygons: list[Polygon] = []
         self._logged_dynamic_area_mode = False
         self._logger = logger
+        self._vlm = vlm
+        self._vlm_fallback_attempted = False
+
         self._capture = cv2.VideoCapture(video_path)
         if not self._capture.isOpened():
             raise RuntimeError(f"OpenCV cannot open video: {video_path}")
@@ -46,15 +51,9 @@ class Perception:
         else:
             self._model = YOLOWorld("yolov8s-worldv2.pt")
 
-        # Prompt per porte e minacce
-        self._door_prompts = [
-            "door", "entrance", "front door", "wooden door", "brown door", 
-            "doorway", "entrance door", "exit door", "house entrance"
-        ]
-        self._threat_prompts = [
-            "baseball bat", "wooden bat", "bat", "stick", 
-            "crowbar", "knife", "weapon", "mask", "face mask", "masked face"
-        ]
+        # Prompt essenziali (snelliti per accelerare il Text Encoder)
+        self._door_prompts = ["door", "entrance", "front door", "doorway"]
+        self._threat_prompts = ["baseball bat", "crowbar", "knife", "weapon", "mask"]
 
         self._model.set_classes(["person"] + self._door_prompts + self._threat_prompts)
         self._class_names = getattr(self._model, "names", {})
@@ -112,7 +111,7 @@ class Perception:
         frame_id = self._next_frame_index
         self._next_frame_index += 1
 
-        # Predict YOLO-World (confidenza 0.08 per intercettare porte parzialmente coperte)
+        # Predict YOLO-World
         result = self._model.predict(
             frame,
             conf=0.08,
@@ -123,7 +122,7 @@ class Perception:
         boxes = result.boxes
         detected_by_class: dict[str, list[int]] = defaultdict(list)
 
-        # 1. Rilevamento automatico delle porte
+        # 1. Rilevamento automatico delle porte con YOLO-World
         current_door_polygons: list[Polygon] = []
         if boxes is not None and len(boxes) > 0:
             xyxy_list = boxes.xyxy.cpu().tolist()
@@ -135,20 +134,32 @@ class Perception:
                     x1, y1, x2, y2 = [float(v) for v in xyxy]
                     current_door_polygons.append(box(x1, y1, x2, y2))
 
-        # Se troviamo nuove porte, aggiorniamo la memoria di persistenza
+        # Se YOLO trova la porta, aggiorniamo la memoria di persistenza
         if current_door_polygons:
             self._last_known_door_polygons = current_door_polygons
 
-        # 2. Definizione dell'area door_roi
-        active_areas: list[Area] = []
         target_polygons = current_door_polygons or self._last_known_door_polygons
 
-        # CONTROLLO BLOCCANTE: Se non abbiamo porte viste nè in memoria nè da JSON
+        # FALLBACK VLM (GEMINI): Se YOLO e JSON non individuano la porta
+        if not target_polygons and not self._manual_areas:
+            if self._vlm is not None and not self._vlm_fallback_attempted:
+                self._vlm_fallback_attempted = True
+                vlm_poly = self._detect_door_with_vlm(frame)
+                if vlm_poly is not None:
+                    target_polygons = [vlm_poly]
+                    self._last_known_door_polygons = target_polygons
+                    if self._logger is not None:
+                        self._logger.info("Areas mode: VLM fallback detection.", console=True)
+                    self._logged_dynamic_area_mode = True
+
+        # CONTROLLO BLOCCANTE: Se neanche il VLM è riuscito a rilevare la porta
         if not target_polygons and not self._manual_areas:
             raise RuntimeError(
                 f"Zero-Configuration Failure: Unable to detect door at frame_id={frame_id}."
             )
 
+        # 2. Definizione delle aree attive per la percezione
+        active_areas: list[Area] = []
         if target_polygons:
             for idx, door_poly in enumerate(target_polygons, start=1):
                 area_id = "door_roi" if idx == 1 else f"door_roi_{idx}"
@@ -162,7 +173,6 @@ class Perception:
         elif self._manual_areas:
             active_areas = list(self._manual_areas)
 
-        # Inizializzazione della lista fatti per DP-SR
         facts = [f"area({area.area_id},{area.area_type})" for area in active_areas]
 
         # Cache locale per YOLO-Pose (eseguito solo se necessario per questo frame)
@@ -184,13 +194,11 @@ class Perception:
 
                 object_id = local_index
                 detected_by_class[class_name].append(object_id)
-                obj_box = box(x1, y1, x2, y2)
 
                 if class_name == "person":
                     facts.append(f"object({object_id},person,{centroid_x},{centroid_y})")
 
                     is_in_door_roi = False
-                    # Bounding box espanso di 40px (molto più veloce rispetto al .buffer(40) su Polygon)
                     expanded_obj_box = box(x1 - 40.0, y1 - 40.0, x2 + 40.0, y2 + 40.0)
 
                     for area in active_areas:
@@ -202,7 +210,6 @@ class Perception:
                     # Esegue YOLO-Pose SOLO se la persona è nell'area d'ingresso
                     if is_in_door_roi:
                         if pose_results is None:
-                            # Inizializzazione Lazy al primo uso effettivo
                             if self._pose_model is None:
                                 self._pose_model = YOLO(self._pose_model_path)
                             
@@ -238,6 +245,30 @@ class Perception:
             frame_id=frame_id,
             facts=tuple(facts),
         )
+
+    def _detect_door_with_vlm(self, frame: np.ndarray) -> Polygon | None:
+        """Interroga il VLM (Gemini) come fallback di emergenza se YOLO fallisce."""
+        if self._vlm is None:
+            return None
+        try:
+            # Se il classifier è abilitato, proviamo a richiedere la posizione della porta
+            classifier = getattr(self._vlm, "_classifier", None)
+            if classifier is None or getattr(classifier, "is_disabled", False):
+                return None
+
+            h, w = frame.shape[:2]
+            # Utilizza il modello Gemini per individuare la porta
+            prompt = "Locate the main entrance or door in this image. Return normalized bounding box coordinates as [ymin, xmin, ymax, xmax]."
+            response = classifier.analyze_image(frame, prompt) if hasattr(classifier, "analyze_image") else None
+
+            if isinstance(response, (list, tuple)) and len(response) == 4:
+                ymin, xmin, ymax, xmax = response
+                x1, y1 = float(xmin * w), float(ymin * h)
+                x2, y2 = float(xmax * w), float(ymax * h)
+                return box(x1, y1, x2, y2)
+        except Exception:
+            pass
+        return None
 
     def close(self) -> None:
         self._capture.release()
