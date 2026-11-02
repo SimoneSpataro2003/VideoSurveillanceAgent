@@ -47,7 +47,10 @@ class Perception:
             self._model = YOLOWorld("yolov8s-worldv2.pt")
 
         # Prompt per porte e minacce
-        self._door_prompts = ["door", "entrance", "front door", "wooden door", "brown door", "doorway", "entrance door", "exit door", "house entrance"]
+        self._door_prompts = [
+            "door", "entrance", "front door", "wooden door", "brown door", 
+            "doorway", "entrance door", "exit door", "house entrance"
+        ]
         self._threat_prompts = [
             "baseball bat", "wooden bat", "bat", "stick", 
             "crowbar", "knife", "weapon", "mask", "face mask", "masked face"
@@ -56,8 +59,9 @@ class Perception:
         self._model.set_classes(["person"] + self._door_prompts + self._threat_prompts)
         self._class_names = getattr(self._model, "names", {})
 
-        # 2. Modello YOLO-Pose
-        self._pose_model = YOLO("yolov8n-pose.pt")
+        # 2. Modello YOLO-Pose (Inizializzazione Lazy per velocizzare l'avvio)
+        self._pose_model: YOLO | None = None
+        self._pose_model_path = "yolov8n-pose.pt"
 
         self._fps = float(fps)
         self._yolo_device = yolo_device.strip()
@@ -116,9 +120,6 @@ class Perception:
             verbose=False,
         )[0]
 
-        # Predict YOLO-Pose
-        pose_results = self._pose_model(frame, device=self._yolo_device, verbose=False)[0]
-
         boxes = result.boxes
         detected_by_class: dict[str, list[int]] = defaultdict(list)
 
@@ -138,7 +139,7 @@ class Perception:
         if current_door_polygons:
             self._last_known_door_polygons = current_door_polygons
 
-       # 2. Definizione dell'area door_roi
+        # 2. Definizione dell'area door_roi
         active_areas: list[Area] = []
         target_polygons = current_door_polygons or self._last_known_door_polygons
 
@@ -164,6 +165,9 @@ class Perception:
         # Inizializzazione della lista fatti per DP-SR
         facts = [f"area({area.area_id},{area.area_type})" for area in active_areas]
 
+        # Cache locale per YOLO-Pose (eseguito solo se necessario per questo frame)
+        pose_results = None
+
         # 3. Elaborazione persone ed oggetti di minaccia
         if boxes is not None and len(boxes) > 0:
             xyxy_list = boxes.xyxy.cpu().tolist()
@@ -186,30 +190,43 @@ class Perception:
                     facts.append(f"object({object_id},person,{centroid_x},{centroid_y})")
 
                     is_in_door_roi = False
+                    # Bounding box espanso di 40px (molto più veloce rispetto al .buffer(40) su Polygon)
+                    expanded_obj_box = box(x1 - 40.0, y1 - 40.0, x2 + 40.0, y2 + 40.0)
+
                     for area in active_areas:
-                        # Tolleranza d'area espansa (buffer 40px) per persona vicina alla porta
-                        if area.polygon.intersects(obj_box) or area.polygon.buffer(40).intersects(obj_box):
+                        if area.polygon.intersects(expanded_obj_box):
                             facts.append(f"in_area({area.area_id},{object_id})")
                             if "door_roi" in area.area_id or area.area_type == "entrance_zone":
                                 is_in_door_roi = True
 
-                    if is_in_door_roi and pose_results.keypoints is not None and len(pose_results.keypoints) > 0:
-                        best_kp = None
-                        min_dist = float("inf")
+                    # Esegue YOLO-Pose SOLO se la persona è nell'area d'ingresso
+                    if is_in_door_roi:
+                        if pose_results is None:
+                            # Inizializzazione Lazy al primo uso effettivo
+                            if self._pose_model is None:
+                                self._pose_model = YOLO(self._pose_model_path)
+                            
+                            pose_results = self._pose_model(
+                                frame, device=self._yolo_device, verbose=False
+                            )[0]
 
-                        for kp_data in pose_results.keypoints:
-                            kp_xy = kp_data.xy[0].cpu().numpy()
-                            if len(kp_xy) >= 17:
-                                kp_center_x = (kp_xy[5][0] + kp_xy[6][0] + kp_xy[11][0] + kp_xy[12][0]) / 4.0
-                                kp_center_y = (kp_xy[5][1] + kp_xy[6][1] + kp_xy[11][1] + kp_xy[12][1]) / 4.0
-                                dist = (centroid_x - kp_center_x) ** 2 + (centroid_y - kp_center_y) ** 2
-                                if dist < min_dist:
-                                    min_dist = dist
-                                    best_kp = kp_xy
+                        if pose_results.keypoints is not None and len(pose_results.keypoints) > 0:
+                            best_kp = None
+                            min_dist = float("inf")
 
-                        if best_kp is not None:
-                            posture = Perception.estimate_posture(best_kp)
-                            facts.append(f"has_posture({object_id},{posture})")
+                            for kp_data in pose_results.keypoints:
+                                kp_xy = kp_data.xy[0].cpu().numpy()
+                                if len(kp_xy) >= 17:
+                                    kp_center_x = (kp_xy[5][0] + kp_xy[6][0] + kp_xy[11][0] + kp_xy[12][0]) / 4.0
+                                    kp_center_y = (kp_xy[5][1] + kp_xy[6][1] + kp_xy[11][1] + kp_xy[12][1]) / 4.0
+                                    dist = (centroid_x - kp_center_x) ** 2 + (centroid_y - kp_center_y) ** 2
+                                    if dist < min_dist:
+                                        min_dist = dist
+                                        best_kp = kp_xy
+
+                            if best_kp is not None:
+                                posture = Perception.estimate_posture(best_kp)
+                                facts.append(f"has_posture({object_id},{posture})")
 
                 else:
                     facts.append(f"threat_object({object_id})")
@@ -241,8 +258,6 @@ class Perception:
         frame_id: int,
         detected_by_class: dict[str, list[int]],
     ) -> None:
-        import sys
-
         total_objects = sum(len(object_ids) for object_ids in detected_by_class.values())
 
         if total_objects > 0:
@@ -254,11 +269,9 @@ class Perception:
         else:
             msg = f"frame: {frame_id} | Found {total_objects} objects."
 
-        # 1. Scrive la percezione sul file agent.log
         if self._logger is not None:
             self._logger.perception(msg, console=False, persist=True)
 
-        # 2. Aggiorna la riga dinamica del terminale
         sys.stdout.write(f"\r\033[K[perception] {msg}")
         sys.stdout.flush()
 
@@ -267,32 +280,24 @@ class Perception:
         if keypoints_xy is None or len(keypoints_xy) < 17:
             return "unknown"
 
-        # Coordinata Y dei keypoint chiave (Spalle, Bacino, Ginocchia, Caviglie)
         shoulder_y = (keypoints_xy[5][1] + keypoints_xy[6][1]) / 2.0
         hip_y = (keypoints_xy[11][1] + keypoints_xy[12][1]) / 2.0
         knee_y = (keypoints_xy[13][1] + keypoints_xy[14][1]) / 2.0
         ankle_y = (keypoints_xy[15][1] + keypoints_xy[16][1]) / 2.0
 
-        # 1. Altezza del busto (Spalla -> Bacino)
         torso_height = abs(hip_y - shoulder_y)
         if torso_height < 15.0:
             return "unknown"
 
-        # 2. Controllo presenza validi keypoint gambe
         has_legs = knee_y > 0 and ankle_y > 0 and hip_y > 0
 
         if has_legs:
-            # Estensione verticale dal bacino alla caviglia
             leg_vertical_extension = abs(ankle_y - hip_y)
-            
-            # Distanza verticale coscia (bacino -> ginocchio)
             thigh_vertical = abs(knee_y - hip_y)
 
-            # A) Se le gambe sono schiacciate (bacino vicino alle caviglie) -> Accovacciato/Inginocchiato
             if leg_vertical_extension < (torso_height * 0.85):
                 return "crouched"
 
-            # B) Se le ginocchia sono sollevate all'altezza del bacino -> Accovacciato
             if thigh_vertical < (torso_height * 0.35):
                 return "crouched"
 

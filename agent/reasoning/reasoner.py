@@ -192,7 +192,7 @@ class DpSrReasoner:
                     f"{self._details_hint()}"
                 )
 
-            wait_step = min(0.10, remaining)
+            wait_step = min(0.005, remaining)
             if not waiting_for_src_logged:
                 self._debug(
                     "waiting for DP-sr source connection on "

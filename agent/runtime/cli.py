@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-import argparse
 import os
+os.environ["CUDA_MODULE_LOADING"] = "LAZY"
+
+import argparse
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
@@ -53,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--yolo-device",
-        default=_default_yolo_device(),
+        default=None,
         help="YOLO inference device. Defaults to 'cuda' when available, otherwise 'cpu'.",
     )
     parser.add_argument(
@@ -143,7 +146,6 @@ def resolve_runtime_paths(args: argparse.Namespace) -> RuntimePaths:
         rules_path=_require_file(rules_path, label="Rules file"),
     )
 
-
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     from ..logging.events import EventLogger
@@ -184,7 +186,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ),
         )
 
-        # Gestione aree: la stampa della modalità dinamica è stata spostata in perception.py
+        # Gestione aree
         if runtime_paths.areas_path is None:
             areas = []
         else:
@@ -192,13 +194,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if areas:
                 event_logger.info(_format_loaded_areas(areas), console=True)
 
-        perception = Perception(
-            video_path=str(runtime_paths.video_path),
-            model_path=args.yolo_model,
-            yolo_device=args.yolo_device,
-            areas=areas,
-            logger=event_logger,
-        )
+        # 1. Istanziazione DP-SR Reasoner e AVVIO IMMEDIATO della JVM in background
         reasoner = DpSrReasoner(
             config=DpSrConfig(
                 rules_path=runtime_paths.rules_path,
@@ -208,7 +204,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             ),
             logger=event_logger,
         )
-        reasoner.connect()
+
+        reasoner_exception: list[Exception] = []
+
+        def _connect_reasoner_async() -> None:
+            try:
+                if reasoner is not None:
+                    reasoner.connect()
+            except Exception as exc:
+                reasoner_exception.append(exc)
+
+        #il thread della JVM parte SUBITO prima di caricare PyTorch
+        reasoner_thread = threading.Thread(target=_connect_reasoner_async, daemon=True)
+        reasoner_thread.start()
+
+        #risoluzione ritardata del device (l'import di torch avviene ora, mentre Java è già in caricamento)
+        yolo_device = args.yolo_device or _default_yolo_device()
+
+        #caricamento YOLO-World e apertura video
+        perception = Perception(
+            video_path=str(runtime_paths.video_path),
+            model_path=args.yolo_model,
+            yolo_device=yolo_device,
+            areas=areas,
+            logger=event_logger,
+        )
+
+        # 4. Configurazione VLM
         vlm_classifier = build_visual_language_classifier(
             gemini_api_key=_resolve_vlm_api_key(args.vlm_api_key),
             gemini_model=args.vlm_model,
@@ -226,6 +248,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             classifier=vlm_classifier,
             logger=event_logger,
         )
+
+        # 5. Attesa del completamento del bootstrap di DP-SR
+        reasoner_thread.join()
+        if reasoner_exception:
+            raise reasoner_exception[0]
+
+        # 6. Avvio Agente
         agent = Agent(
             perception=perception,
             reasoner=reasoner,
@@ -257,7 +286,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             reasoner.close()
         if event_logger is not None:
             event_logger.close()
-
 
 def _resolve_scenario_dir(raw_path: str | None) -> Path | None:
     if raw_path is None:

@@ -37,6 +37,8 @@ class DpSrConfig:
     def build_command(self, *, dp_src_endpoint: tuple[str, int]) -> list[str]:
         command = [
             "java",
+            "-XX:+TieredCompilation",
+            "-XX:TieredStopAtLevel=1",
             "-jar",
             str(self.jar_path),
             f"--program={self.rules_path}",
