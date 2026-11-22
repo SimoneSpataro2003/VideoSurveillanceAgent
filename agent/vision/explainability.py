@@ -47,13 +47,16 @@ class YOLOExplainer:
         self,
         frame: np.ndarray,
         target_class_id: int,
-        num_samples: int = 100,
+        num_samples: int = 50,
         output_path: str | None = None,
     ) -> np.ndarray:
         """
         Genera e salva la spiegazione LIME evidenziando i superpixel
         che hanno determinato la rilevazione della classe target.
         """
+        if num_samples < 1:
+            raise ValueError("num_samples must be at least 1")
+
         from skimage.segmentation import mark_boundaries
 
         img_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
@@ -61,7 +64,8 @@ class YOLOExplainer:
         explanation = self.explainer.explain_instance(
             img_rgb,
             classifier_fn=self._predict_pipeline,
-            top_labels=1,
+            labels=(target_class_id,),
+            top_labels=None,
             hide_color=0,
             num_samples=num_samples,
         )
@@ -77,6 +81,7 @@ class YOLOExplainer:
         explained_bgr = cv2.cvtColor((explained_img * 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
 
         if output_path:
-            cv2.imwrite(output_path, explained_bgr)
+            if not cv2.imwrite(output_path, explained_bgr):
+                raise OSError(f"Could not write LIME explanation to {output_path}")
 
         return explained_bgr

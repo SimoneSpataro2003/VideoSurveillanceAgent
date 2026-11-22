@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+from argparse import Namespace
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from agent.runtime.cli import (
+    _choose_scenario,
+    _choose_scenario_video,
+    _configure_quick_start,
+    build_parser,
+)
+
+
+def test_quick_start_uses_selected_scenario_and_video(
+    tmp_path: Path,
+) -> None:
+    scenario_dir = tmp_path / "thief"
+    scenario_dir.mkdir()
+    selected_video = scenario_dir / "Burglary1_excerpt.mp4"
+    args = build_parser().parse_args([])
+
+    with mock.patch(
+        "agent.runtime.cli._choose_scenario",
+        return_value=scenario_dir,
+    ), mock.patch(
+        "agent.runtime.cli._choose_scenario_video",
+        return_value=selected_video,
+    ):
+        result = _configure_quick_start(args)
+
+    assert result == selected_video
+    assert args.scenario == str(scenario_dir)
+    assert args.video_path == str(selected_video)
+    assert args.explain_lime is True
+    assert args.lime_num_samples == 30
+
+
+def test_scenario_picker_lists_runnable_use_cases_and_uses_selection(
+    tmp_path: Path,
+) -> None:
+    thief = tmp_path / "thief"
+    thief.mkdir()
+    (thief / "rules.lp").touch()
+    (thief / "Burglary.mp4").touch()
+    (tmp_path / "rules-only").mkdir()
+    (tmp_path / "no-rules").mkdir()
+    (tmp_path / "no-rules" / "video.mp4").touch()
+
+    class InteractiveInput:
+        def isatty(self) -> bool:
+            return True
+
+    with mock.patch("agent.runtime.cli.sys.stdin", InteractiveInput()), mock.patch(
+        "builtins.input",
+        return_value="1",
+    ):
+        selected = _choose_scenario(tmp_path)
+
+    assert selected == thief
+
+
+def test_scenario_picker_can_be_cancelled(tmp_path: Path) -> None:
+    scenario = tmp_path / "thief"
+    scenario.mkdir()
+    (scenario / "rules.lp").touch()
+    (scenario / "Burglary.mp4").touch()
+
+    class InteractiveInput:
+        def isatty(self) -> bool:
+            return True
+
+    with mock.patch("agent.runtime.cli.sys.stdin", InteractiveInput()), mock.patch(
+        "builtins.input",
+        return_value="q",
+    ):
+        assert _choose_scenario(tmp_path) is None
+
+
+def test_scenario_picker_requires_terminal_without_explicit_scenario(
+    tmp_path: Path,
+) -> None:
+    scenario = tmp_path / "thief"
+    scenario.mkdir()
+    (scenario / "rules.lp").touch()
+    (scenario / "Burglary.mp4").touch()
+
+    class NonInteractiveInput:
+        def isatty(self) -> bool:
+            return False
+
+    with mock.patch("agent.runtime.cli.sys.stdin", NonInteractiveInput()):
+        with pytest.raises(ValueError, match="--scenario"):
+            _choose_scenario(tmp_path)
+
+
+def test_video_picker_uses_selected_menu_entry(tmp_path: Path) -> None:
+    first = tmp_path / "Burglary1_excerpt.mp4"
+    second = tmp_path / "Burglary1_original.mp4"
+    first.touch()
+    second.touch()
+
+    class InteractiveInput:
+        def isatty(self) -> bool:
+            return True
+
+    with mock.patch("agent.runtime.cli.sys.stdin", InteractiveInput()), mock.patch(
+        "builtins.input",
+        side_effect=["invalid", "2"],
+    ):
+        selected = _choose_scenario_video(tmp_path)
+
+    assert selected == second
+
+
+def test_video_picker_requires_explicit_path_when_not_interactive(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "one.mp4").touch()
+    (tmp_path / "two.mp4").touch()
+
+    class NonInteractiveInput:
+        def isatty(self) -> bool:
+            return False
+
+    with mock.patch("agent.runtime.cli.sys.stdin", NonInteractiveInput()):
+        with pytest.raises(ValueError, match="--video-path"):
+            _choose_scenario_video(tmp_path)
+
+
+def test_video_picker_prompts_even_when_there_is_one_video(tmp_path: Path) -> None:
+    video = tmp_path / "one.mp4"
+    video.touch()
+
+    class InteractiveInput:
+        def isatty(self) -> bool:
+            return True
+
+    with mock.patch("agent.runtime.cli.sys.stdin", InteractiveInput()), mock.patch(
+        "builtins.input",
+        return_value="1",
+    ) as prompt:
+        assert _choose_scenario_video(tmp_path) == video
+
+    prompt.assert_called_once()
+
+
+def test_quick_start_cancel_does_not_set_scenario_or_video(
+    tmp_path: Path,
+) -> None:
+    args = Namespace(scenario=None, video_path=None)
+
+    with mock.patch(
+        "agent.runtime.cli._choose_scenario",
+        return_value=None,
+    ):
+        assert _configure_quick_start(args) is None
+
+    assert args.scenario is None
+    assert not hasattr(args, "video_path") or args.video_path is None

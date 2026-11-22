@@ -60,6 +60,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="YOLO inference device. Defaults to 'cuda' when available, otherwise 'cpu'.",
     )
     parser.add_argument(
+        "--frame-skip",
+        type=_positive_int,
+        default=3,
+        help="Run YOLO inference once every N frames, reusing the latest facts in between.",
+    )
+    parser.add_argument(
+        "--explain-lime",
+        action="store_true",
+        help="Also generate LIME explanations for confirmed anomalies (once per event).",
+    )
+    parser.add_argument(
+        "--lime-num-samples",
+        type=_positive_int,
+        default=50,
+        help="Number of LIME samples per explanation (default: 50).",
+    )
+    parser.add_argument(
+        "--lime-event-gap-seconds",
+        type=_positive_float,
+        default=5.0,
+        help=(
+            "Minimum quiet interval before saving another anomaly explanation "
+            "(default: 5 seconds)."
+        ),
+    )
+    parser.add_argument(
         "--output-dir",
         default="outputs",
         help="Directory in which runtime logs and generated artifacts are stored.",
@@ -147,7 +173,9 @@ def resolve_runtime_paths(args: argparse.Namespace) -> RuntimePaths:
     )
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    cli_args = list(sys.argv[1:] if argv is None else argv)
+    args = build_parser().parse_args(cli_args)
+    quick_start = not cli_args
     from ..logging.events import EventLogger
     from ..reasoning.config import DpSrConfig
     from ..reasoning.reasoner import DpSrReasoner
@@ -164,6 +192,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     perception = None
     visual_language_model = None
     try:
+        if quick_start:
+            selected_video = _configure_quick_start(args)
+            if selected_video is None:
+                return 0
+
         runtime_paths = resolve_runtime_paths(args)
         output_dir = Path(args.output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -182,6 +215,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"vlm_max_frames={args.vlm_max_frames} "
                 f"vlm_workers={args.vlm_workers} "
                 f"save_vlm_input={args.save_vlm_input} "
+                f"explain_lime={args.explain_lime} "
+                f"lime_num_samples={args.lime_num_samples} "
+                f"lime_event_gap_seconds={args.lime_event_gap_seconds} "
                 f"dpsr_debug={args.dpsr_debug}"
             ),
         )
@@ -228,6 +264,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             yolo_device=yolo_device,
             areas=areas,
             logger=event_logger,
+            frame_skip=args.frame_skip,
         )
 
         # 4. Configurazione VLM
@@ -261,6 +298,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             visual_language_model=visual_language_model,
             logger=event_logger,
             log_facts=True,
+            explain_lime=args.explain_lime,
+            lime_num_samples=args.lime_num_samples,
+            lime_event_gap_seconds=args.lime_event_gap_seconds,
+            output_dir=output_dir,
         )
         agent.run()
         return 0
@@ -368,6 +409,81 @@ def _discover_scenario_video(scenario_dir: Path) -> Path:
     return candidates[0]
 
 
+def _choose_scenario_video(scenario_dir: Path) -> Path | None:
+    candidates = sorted(scenario_dir.glob("*.mp4"))
+    if not candidates:
+        raise FileNotFoundError(f"No MP4 videos found in scenario: {scenario_dir}")
+    if not sys.stdin.isatty():
+        candidate_names = ", ".join(path.name for path in candidates)
+        raise ValueError(
+            "Interactive video selection requires a terminal. "
+            f"Choose a video with --video-path. Available: {candidate_names}"
+        )
+
+    print(f"Video nello scenario {scenario_dir}:")
+    for index, path in enumerate(candidates, start=1):
+        print(f"  {index}. {path.name}")
+    print("  q. Esci")
+
+    while True:
+        choice = input("Seleziona il video [1]: ").strip() or "1"
+        if choice.lower() == "q":
+            return None
+        if choice.isdecimal() and 1 <= int(choice) <= len(candidates):
+            return candidates[int(choice) - 1]
+        print(f"Scelta non valida. Inserisci un numero da 1 a {len(candidates)} o q.")
+
+
+def _choose_scenario(examples_dir: Path) -> Path | None:
+    candidates = sorted(
+        scenario_dir
+        for scenario_dir in examples_dir.iterdir()
+        if scenario_dir.is_dir()
+        and (scenario_dir / "rules.lp").is_file()
+        and any(scenario_dir.glob("*.mp4"))
+    )
+    if not candidates:
+        raise FileNotFoundError(
+            f"No runnable use cases found under {examples_dir} "
+            "(expected a folder with rules.lp and at least one MP4 video)."
+        )
+    if not sys.stdin.isatty():
+        candidate_names = ", ".join(path.name for path in candidates)
+        raise ValueError(
+            "Interactive use-case selection requires a terminal. "
+            f"Choose a use case with --scenario. Available: {candidate_names}"
+        )
+
+    print(f"Casi d'uso disponibili in {examples_dir}:")
+    for index, path in enumerate(candidates, start=1):
+        print(f"  {index}. {path.name}")
+    print("  q. Esci")
+
+    while True:
+        choice = input("Seleziona il caso d'uso: ").strip()
+        if choice.lower() == "q":
+            return None
+        if choice.isdecimal() and 1 <= int(choice) <= len(candidates):
+            return candidates[int(choice) - 1]
+        print(f"Scelta non valida. Inserisci un numero da 1 a {len(candidates)} o q.")
+
+
+def _configure_quick_start(args: argparse.Namespace) -> Path | None:
+    scenario_dir = _choose_scenario(Path("docs/examples"))
+    if scenario_dir is None:
+        return None
+
+    selected_video = _choose_scenario_video(scenario_dir)
+    if selected_video is None:
+        return None
+
+    args.scenario = str(scenario_dir)
+    args.video_path = str(selected_video)
+    args.explain_lime = True
+    args.lime_num_samples = 30
+    return selected_video
+
+
 def _resolve_vlm_api_key(cli_value: str | None) -> str | None:
     return cli_value or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 
@@ -398,4 +514,11 @@ def _positive_int(raw_value: str) -> int:
     value = int(raw_value)
     if value < 1:
         raise argparse.ArgumentTypeError("value must be at least 1")
+    return value
+
+
+def _positive_float(raw_value: str) -> float:
+    value = float(raw_value)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("value must be greater than 0")
     return value

@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 import json
 from pathlib import Path
+import shutil
 import sys
 from typing import TYPE_CHECKING
 
@@ -20,21 +21,37 @@ if TYPE_CHECKING:
 
 
 class Perception:
+    _POSE_MIN_CONFIDENCE = 0.35
+    _POSE_MIN_BOX_AREA = 32 * 32
+    _INFERENCE_MAX_SIDE = 640
+    _DARK_BORDER_THRESHOLD = 20
+    _DARK_BORDER_RATIO = 0.995
+    _MIN_BORDER_RATIO = 0.02
+    _MAX_BORDER_RATIO = 0.25
+
     def __init__(
         self,
         video_path: str,
         model_path: str,
-        yolo_device: str,
+        yolo_device: str | None = None,
         areas: list[Area] | None = None,
         logger: EventLogger | None = None,
         vlm: VisualReasoner | None = None,  # <--- VLM opzionale per fallback
+        frame_skip: int = 3,
     ) -> None:
+        if frame_skip < 1:
+            raise ValueError("Frame skip must be at least 1")
+
         self._manual_areas = list(areas) if areas else []
         self._last_known_door_polygons: list[Polygon] = []
         self._logged_dynamic_area_mode = False
         self._logger = logger
         self._vlm = vlm
         self._vlm_fallback_attempted = False
+        self._frame_skip = frame_skip
+        self._cached_facts: tuple[str, ...] | None = None
+        self._current_frame: np.ndarray | None = None
+        self._explainer = None
 
         self._capture = cv2.VideoCapture(video_path)
         if not self._capture.isOpened():
@@ -63,12 +80,40 @@ class Perception:
         self._pose_model_path = "yolov8n-pose.pt"
 
         self._fps = float(fps)
-        self._yolo_device = yolo_device.strip()
+        requested_device = "" if yolo_device is None else yolo_device.strip()
+        if requested_device.lower() == "auto" or not requested_device:
+            try:
+                import torch
+
+                self._yolo_device = "cuda" if torch.cuda.is_available() else "cpu"
+            except ImportError:
+                self._yolo_device = "cpu"
+        else:
+            self._yolo_device = requested_device
+            if requested_device.lower().startswith("cuda"):
+                try:
+                    import torch
+
+                    if not torch.cuda.is_available():
+                        self._yolo_device = "cpu"
+                        if self._logger is not None:
+                            self._logger.warning(
+                                "CUDA was requested but is unavailable; using CPU.",
+                                console=True,
+                            )
+                except ImportError:
+                    self._yolo_device = "cpu"
+
         if not self._yolo_device:
             self._capture.release()
             raise ValueError("YOLO device cannot be empty")
         self._next_frame_index = 0
         self._ended = False
+        if self._logger is not None:
+            self._logger.info(
+                f"YOLO device: {self._yolo_device}; frame_skip={self._frame_skip}",
+                console=True,
+            )
 
     @staticmethod
     def load_areas_from_json(path: str) -> list[Area]:
@@ -110,29 +155,50 @@ class Perception:
 
         frame_id = self._next_frame_index
         self._next_frame_index += 1
+        self._current_frame = frame
 
-        # Predict YOLO-World
-        result = self._model.predict(
-            frame,
+        if frame_id % self._frame_skip != 0 and self._cached_facts is not None:
+            return PerceptionFrame(frame_id=frame_id, facts=self._cached_facts)
+
+        inference_frame, transform = self._prepare_inference_frame(frame)
+        result = self._model.track(
+            inference_frame,
             conf=0.08,
             device=self._yolo_device,
             verbose=False,
+            persist=True,
         )[0]
 
         boxes = result.boxes
         detected_by_class: dict[str, list[int]] = defaultdict(list)
+        confidences = (
+            boxes.conf.cpu().tolist()
+            if boxes is not None and boxes.conf is not None
+            else []
+        )
+        track_ids = (
+            boxes.id.cpu().tolist()
+            if boxes is not None and boxes.id is not None
+            else []
+        )
 
         # 1. Rilevamento automatico delle porte con YOLO-World
         current_door_polygons: list[Polygon] = []
         if boxes is not None and len(boxes) > 0:
-            xyxy_list = boxes.xyxy.cpu().tolist()
+            xyxy_list = [
+                self._map_box_to_source(xyxy, transform)
+                for xyxy in boxes.xyxy.cpu().tolist()
+            ]
             cls_list = boxes.cls.cpu().tolist()
 
-            for xyxy, cls_id in zip(xyxy_list, cls_list):
+            door_detections: list[tuple[Polygon, float]] = []
+            for index, (xyxy, cls_id) in enumerate(zip(xyxy_list, cls_list)):
                 class_name = sanitize_atom(self._resolve_class_name(int(cls_id)))
                 if "door" in class_name or class_name == "doorway":
                     x1, y1, x2, y2 = [float(v) for v in xyxy]
-                    current_door_polygons.append(box(x1, y1, x2, y2))
+                    confidence = confidences[index] if index < len(confidences) else 0.0
+                    door_detections.append((box(x1, y1, x2, y2), confidence))
+            current_door_polygons = self._deduplicate_door_polygons(door_detections)
 
         # Se YOLO trova la porta, aggiorniamo la memoria di persistenza
         if current_door_polygons:
@@ -180,7 +246,10 @@ class Perception:
 
         # 3. Elaborazione persone ed oggetti di minaccia
         if boxes is not None and len(boxes) > 0:
-            xyxy_list = boxes.xyxy.cpu().tolist()
+            xyxy_list = [
+                self._map_box_to_source(xyxy, transform)
+                for xyxy in boxes.xyxy.cpu().tolist()
+            ]
             cls_list = boxes.cls.cpu().tolist()
 
             for local_index, (xyxy, cls_id) in enumerate(zip(xyxy_list, cls_list), start=1):
@@ -192,7 +261,16 @@ class Perception:
                 centroid_x = int(round((x1 + x2) / 2.0))
                 centroid_y = int(round((y1 + y2) / 2.0))
 
-                object_id = local_index
+                object_id = (
+                    int(track_ids[local_index - 1])
+                    if local_index - 1 < len(track_ids)
+                    else local_index
+                )
+                confidence = (
+                    float(confidences[local_index - 1])
+                    if local_index - 1 < len(confidences)
+                    else 1.0
+                )
                 detected_by_class[class_name].append(object_id)
 
                 if class_name == "person":
@@ -208,7 +286,12 @@ class Perception:
                                 is_in_door_roi = True
 
                     # Esegue YOLO-Pose SOLO se la persona è nell'area d'ingresso
-                    if is_in_door_roi:
+                    box_area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+                    if (
+                        is_in_door_roi
+                        and confidence >= self._POSE_MIN_CONFIDENCE
+                        and box_area >= self._POSE_MIN_BOX_AREA
+                    ):
                         if pose_results is None:
                             if self._pose_model is None:
                                 self._pose_model = YOLO(self._pose_model_path)
@@ -241,9 +324,136 @@ class Perception:
 
         self._log_detected_objects(frame_id, detected_by_class)
 
+        self._cached_facts = tuple(facts)
         return PerceptionFrame(
             frame_id=frame_id,
-            facts=tuple(facts),
+            facts=self._cached_facts,
+        )
+
+    @classmethod
+    def _prepare_inference_frame(
+        cls,
+        frame: np.ndarray,
+    ) -> tuple[np.ndarray, tuple[int, int, float, float]]:
+        height, width = frame.shape[:2]
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        dark = gray <= cls._DARK_BORDER_THRESHOLD
+        dark_columns = dark.mean(axis=0) >= cls._DARK_BORDER_RATIO
+        dark_rows = dark.mean(axis=1) >= cls._DARK_BORDER_RATIO
+
+        left = cls._count_leading_true(dark_columns)
+        right = cls._count_leading_true(dark_columns[::-1])
+        top = cls._count_leading_true(dark_rows)
+        bottom = cls._count_leading_true(dark_rows[::-1])
+
+        if not cls._is_letterbox_pair(left, right, width):
+            left = right = 0
+        if not cls._is_letterbox_pair(top, bottom, height):
+            top = bottom = 0
+
+        cropped = frame[top : height - bottom, left : width - right]
+        crop_height, crop_width = cropped.shape[:2]
+        scale = cls._INFERENCE_MAX_SIDE / max(crop_width, crop_height)
+        resized_width = max(1, round(crop_width * scale))
+        resized_height = max(1, round(crop_height * scale))
+        interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
+        inference_frame = cv2.resize(
+            cropped,
+            (resized_width, resized_height),
+            interpolation=interpolation,
+        )
+
+        return inference_frame, (
+            left,
+            top,
+            crop_width / resized_width,
+            crop_height / resized_height,
+        )
+
+    @staticmethod
+    def _count_leading_true(values: np.ndarray) -> int:
+        false_indices = np.flatnonzero(~values)
+        return int(false_indices[0]) if false_indices.size else len(values)
+
+    @classmethod
+    def _is_letterbox_pair(cls, first: int, second: int, dimension: int) -> bool:
+        minimum = dimension * cls._MIN_BORDER_RATIO
+        maximum = dimension * cls._MAX_BORDER_RATIO
+        return minimum <= first <= maximum and minimum <= second <= maximum
+
+    @staticmethod
+    def _map_box_to_source(
+        xyxy: list[float],
+        transform: tuple[int, int, float, float],
+    ) -> list[float]:
+        left, top, scale_x, scale_y = transform
+        x1, y1, x2, y2 = xyxy
+        return [
+            left + x1 * scale_x,
+            top + y1 * scale_y,
+            left + x2 * scale_x,
+            top + y2 * scale_y,
+        ]
+
+    @staticmethod
+    def _deduplicate_door_polygons(
+        detections: list[tuple[Polygon, float]],
+    ) -> list[Polygon]:
+        unique: list[tuple[Polygon, float]] = []
+        for polygon, confidence in sorted(
+            detections,
+            key=lambda detection: detection[1],
+            reverse=True,
+        ):
+            if any(
+                polygon.intersection(existing).area
+                / max(polygon.union(existing).area, 1e-12)
+                >= 0.7
+                for existing, _ in unique
+            ):
+                continue
+            unique.append((polygon, confidence))
+        return [polygon for polygon, _ in unique]
+
+    def explain_detection(
+        self,
+        target_class: str,
+        *,
+        output_path: str,
+        num_samples: int = 50,
+    ) -> None:
+        if self._current_frame is None:
+            raise RuntimeError("No current frame is available for explanation")
+
+        class_names = self._class_names
+        if isinstance(class_names, dict):
+            matching_ids = [
+                class_id
+                for class_id, class_name in class_names.items()
+                if sanitize_atom(str(class_name)) == target_class
+            ]
+        elif isinstance(class_names, list):
+            matching_ids = [
+                class_id
+                for class_id, class_name in enumerate(class_names)
+                if sanitize_atom(str(class_name)) == target_class
+            ]
+        else:
+            matching_ids = []
+
+        if not matching_ids:
+            raise ValueError(f"Unknown YOLO class for explanation: {target_class}")
+
+        if self._explainer is None:
+            from .explainability import YOLOExplainer
+
+            self._explainer = YOLOExplainer(self._model)
+
+        self._explainer.explain_detection(
+            self._current_frame,
+            int(matching_ids[0]),
+            num_samples=num_samples,
+            output_path=output_path,
         )
 
     def _detect_door_with_vlm(self, frame: np.ndarray) -> Polygon | None:
@@ -303,7 +513,19 @@ class Perception:
         if self._logger is not None:
             self._logger.perception(msg, console=False, persist=True)
 
-        sys.stdout.write(f"\r\033[K[perception] {msg}")
+        if not sys.stdout.isatty():
+            return
+
+        terminal_width = shutil.get_terminal_size(fallback=(80, 24)).columns
+        max_status_width = max(1, terminal_width - 1)
+        status = f"[perception] {msg}"
+        if len(status) > max_status_width:
+            if max_status_width > 3:
+                status = status[: max_status_width - 3] + "..."
+            else:
+                status = status[:max_status_width]
+
+        sys.stdout.write(f"\r\033[2K{status}")
         sys.stdout.flush()
 
     @staticmethod
