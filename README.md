@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 A Neuro-Symbolic Agent for Video Anomaly Detection
 
 Alessia Donata Camarda · Simona Perri · Simone Spataro
@@ -6,8 +7,17 @@ A local, explainable AI system for real-time video anomaly detection. Combines Y
 ## Run the agent
 
 From the project root:
+=======
+# A Neuro-Symbolic Agent for Video Anomaly Detection
 
+**Alessia Donata Camarda · Simona Perri · Simone Spataro**
+
+A local, explainable AI system for real-time video anomaly detection. Combines YOLO-World (open-vocabulary object and dynamic door detection) and YOLO-Pose (posture analysis) with a DP-SR logical solver (ASP) and visual explainability (SHAP) to detect intrusions with zero manual setup and no external API reliance.
+>>>>>>> 03bd3485bb1286a0a10f9365b5b35ae2d2ba46fc
+
+### Run the agent
 ```bash
+<<<<<<< HEAD
 uv run python agent.py
 ```
 
@@ -27,3 +37,7 @@ YOLO inference runs every 3 frames by default and reuses the latest detections
 for intervening frames. LIME saves one explanation per anomaly episode; by
 default, another is saved after 5 seconds without anomalies. Results are stored
 under `outputs/explanations/`.
+=======
+uv run python -m agent --scenario docs/examples/thief --video-path docs/examples/thief/Burglary1.mp4 --yolo-model models/yolov8s-worldv2.pt
+```
+>>>>>>> 03bd3485bb1286a0a10f9365b5b35ae2d2ba46fc
