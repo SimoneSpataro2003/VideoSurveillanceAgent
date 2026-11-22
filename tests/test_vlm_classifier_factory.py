@@ -9,6 +9,7 @@ from agent.model.types import CandidateAnomaly
 from agent.vlm import (
     DisabledVLMClassifier,
     ExtractedClip,
+    build_gemini_door_locator,
     build_visual_language_classifier,
 )
 
@@ -47,6 +48,24 @@ class DisabledVLMClassifierTests(unittest.TestCase):
 
 
 class ClassifierFactoryTests(unittest.TestCase):
+    def test_door_locator_factory_builds_a_dedicated_gemini_client(self) -> None:
+        locator = mock.Mock()
+        with mock.patch(
+            "agent.vlm.factory.GeminiVLMClassifier",
+            return_value=locator,
+        ) as classifier_class:
+            result = build_gemini_door_locator(
+                gemini_api_key="key",
+                gemini_model="gemini-model",
+            )
+
+        self.assertIs(locator, result)
+        classifier_class.assert_called_once_with(
+            api_key="key",
+            model="gemini-model",
+            input_mode="frames",
+        )
+
     def test_missing_gemini_key_uses_disabled_classifier(self) -> None:
         classifier = build_visual_language_classifier(
             gemini_api_key=" ",

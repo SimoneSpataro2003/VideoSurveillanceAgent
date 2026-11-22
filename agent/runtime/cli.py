@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from ..model.types import Area
 
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_YOLO_MODEL = "./models/yolov8s-worldv2.pt"
 DEFAULT_VLM_MAX_FRAMES = 32
 
@@ -62,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--frame-skip",
         type=_positive_int,
-        default=3,
+        default=1,
         help="Run YOLO inference once every N frames, reusing the latest facts in between.",
     )
     parser.add_argument(
@@ -93,12 +93,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--vlm-api-key",
         default=None,
-        help="Google AI Studio Gemini API key. Falls back to GEMINI_API_KEY or GOOGLE_API_KEY.",
+        help=(
+            "Google AI Studio Gemini API key for one-shot door fallback only. "
+            "Falls back to GEMINI_API_KEY or GOOGLE_API_KEY."
+        ),
     )
     parser.add_argument(
         "--vlm-model",
         default=DEFAULT_GEMINI_MODEL,
-        help="Google AI Studio Gemini model for VLM validation.",
+        help="Google AI Studio Gemini model used only for door fallback.",
     )
     parser.add_argument(
         "--vlm-input-mode",
@@ -183,8 +186,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     from ..vlm import (
         VLMConfig,
         VisualReasoner,
-        build_visual_language_classifier,
     )
+    from ..vlm.backends.disabled import DisabledVLMClassifier
+    from ..vlm.factory import build_gemini_door_locator
     from .application import Agent
 
     event_logger = None
@@ -257,6 +261,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         #risoluzione ritardata del device (l'import di torch avviene ora, mentre Java è già in caricamento)
         yolo_device = args.yolo_device or _default_yolo_device()
 
+        gemini_api_key = _resolve_vlm_api_key(args.vlm_api_key)
+        door_locator_factory = None
+        if gemini_api_key is not None:
+            api_key = gemini_api_key
+            door_locator_factory = lambda: build_gemini_door_locator(
+                gemini_api_key=api_key,
+                gemini_model=args.vlm_model,
+            )
+        gemini_api_key = None
+
         #caricamento YOLO-World e apertura video
         perception = Perception(
             video_path=str(runtime_paths.video_path),
@@ -264,15 +278,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             yolo_device=yolo_device,
             areas=areas,
             logger=event_logger,
+            door_locator_factory=door_locator_factory,
             frame_skip=args.frame_skip,
+            debug_video_path=output_dir / "perception_debug.mp4",
         )
 
         # 4. Configurazione VLM
-        vlm_classifier = build_visual_language_classifier(
-            gemini_api_key=_resolve_vlm_api_key(args.vlm_api_key),
-            gemini_model=args.vlm_model,
-            vlm_input_mode=args.vlm_input_mode,
-        )
         visual_language_model = VisualReasoner(
             config=VLMConfig(
                 video_path=runtime_paths.video_path,
@@ -282,7 +293,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_workers=args.vlm_workers,
                 max_frames_per_clip=args.vlm_max_frames,
             ),
-            classifier=vlm_classifier,
+            classifier=DisabledVLMClassifier(input_mode=args.vlm_input_mode),
             logger=event_logger,
         )
 

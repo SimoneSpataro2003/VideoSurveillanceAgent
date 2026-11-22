@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 import json
 from pathlib import Path
 import shutil
@@ -17,7 +18,7 @@ from ..model.types import Area, PerceptionFrame
 
 if TYPE_CHECKING:
     from ..logging.events import EventLogger
-    from ..vlm.service import VisualReasoner
+    from ..vlm.protocols import DoorLocator
 
 
 class Perception:
@@ -28,6 +29,7 @@ class Perception:
     _DARK_BORDER_RATIO = 0.995
     _MIN_BORDER_RATIO = 0.02
     _MAX_BORDER_RATIO = 0.25
+    _VLM_DOOR_MIN_CONFIDENCE = 0.4
 
     def __init__(
         self,
@@ -36,8 +38,9 @@ class Perception:
         yolo_device: str | None = None,
         areas: list[Area] | None = None,
         logger: EventLogger | None = None,
-        vlm: VisualReasoner | None = None,  # <--- VLM opzionale per fallback
-        frame_skip: int = 3,
+        door_locator_factory: Callable[[], DoorLocator] | None = None,
+        frame_skip: int = 1,
+        debug_video_path: str | Path | None = None,
     ) -> None:
         if frame_skip < 1:
             raise ValueError("Frame skip must be at least 1")
@@ -46,10 +49,19 @@ class Perception:
         self._last_known_door_polygons: list[Polygon] = []
         self._logged_dynamic_area_mode = False
         self._logger = logger
-        self._vlm = vlm
-        self._vlm_fallback_attempted = False
+        self._door_locator_factory = (
+            None if self._manual_areas else door_locator_factory
+        )
+        self._door_fallback_configured = self._door_locator_factory is not None
+        self._door_fallback_attempted = False
+        self._debug_video_path = (
+            None if debug_video_path is None else Path(debug_video_path)
+        )
+        self._debug_video_writer: cv2.VideoWriter | None = None
         self._frame_skip = frame_skip
+        self._video_path = str(video_path)
         self._cached_facts: tuple[str, ...] | None = None
+        self._last_active_areas: list[Area] = []
         self._current_frame: np.ndarray | None = None
         self._explainer = None
 
@@ -111,7 +123,12 @@ class Perception:
         self._ended = False
         if self._logger is not None:
             self._logger.info(
-                f"YOLO device: {self._yolo_device}; frame_skip={self._frame_skip}",
+                f"YOLO device: {self._yolo_device}; frame_skip={self._frame_skip}"
+                + (
+                    f"; debug_video={self._debug_video_path}"
+                    if self._debug_video_path is not None
+                    else ""
+                ),
                 console=True,
             )
 
@@ -158,6 +175,18 @@ class Perception:
         self._current_frame = frame
 
         if frame_id % self._frame_skip != 0 and self._cached_facts is not None:
+            if self._debug_video_path is not None:
+                self._write_debug_frame(
+                    frame,
+                    frame_id,
+                    [],
+                    [],
+                    [],
+                    [],
+                    self._last_active_areas,
+                    list(self._cached_facts),
+                    inference_skipped=True,
+                )
             return PerceptionFrame(frame_id=frame_id, facts=self._cached_facts)
 
         inference_frame, transform = self._prepare_inference_frame(frame)
@@ -171,6 +200,8 @@ class Perception:
 
         boxes = result.boxes
         detected_by_class: dict[str, list[int]] = defaultdict(list)
+        xyxy_list: list[list[float]] = []
+        cls_list: list[float] = []
         confidences = (
             boxes.conf.cpu().tolist()
             if boxes is not None and boxes.conf is not None
@@ -203,25 +234,67 @@ class Perception:
         # Se YOLO trova la porta, aggiorniamo la memoria di persistenza
         if current_door_polygons:
             self._last_known_door_polygons = current_door_polygons
+            self._door_locator_factory = None
 
         target_polygons = current_door_polygons or self._last_known_door_polygons
 
         # FALLBACK VLM (GEMINI): Se YOLO e JSON non individuano la porta
         if not target_polygons and not self._manual_areas:
-            if self._vlm is not None and not self._vlm_fallback_attempted:
-                self._vlm_fallback_attempted = True
-                vlm_poly = self._detect_door_with_vlm(frame)
+            if not self._door_fallback_attempted:
+                self._door_fallback_attempted = True
+                try:
+                    vlm_poly = self._detect_door_with_vlm(frame)
+                except Exception:
+                    if self._debug_video_path is not None:
+                        self._write_debug_frame(
+                            frame,
+                            frame_id,
+                            xyxy_list,
+                            cls_list,
+                            confidences,
+                            track_ids,
+                            [],
+                            [],
+                            inference_skipped=False,
+                        )
+                    raise
                 if vlm_poly is not None:
                     target_polygons = [vlm_poly]
                     self._last_known_door_polygons = target_polygons
                     if self._logger is not None:
-                        self._logger.info("Areas mode: VLM fallback detection.", console=True)
+                        self._logger.info(
+                            "Areas mode: door detected by Gemini fallback.",
+                            console=True,
+                        )
                     self._logged_dynamic_area_mode = True
 
         # CONTROLLO BLOCCANTE: Se neanche il VLM è riuscito a rilevare la porta
         if not target_polygons and not self._manual_areas:
+            if not self._door_fallback_configured:
+                details = (
+                    "Gemini fallback is unavailable. Set GEMINI_API_KEY or "
+                    "GOOGLE_API_KEY, or provide an areas.json file."
+                )
+            else:
+                details = (
+                    "Neither YOLO nor Gemini could confidently locate a door. "
+                    "Check the camera view or provide an areas.json file."
+                )
+            if self._debug_video_path is not None:
+                self._write_debug_frame(
+                    frame,
+                    frame_id,
+                    xyxy_list,
+                    cls_list,
+                    confidences,
+                    track_ids,
+                    [],
+                    [],
+                    inference_skipped=False,
+                )
             raise RuntimeError(
-                f"Zero-Configuration Failure: Unable to detect door at frame_id={frame_id}."
+                f"Zero-Configuration Failure: Unable to detect door at frame_id={frame_id}. "
+                f"{details}"
             )
 
         # 2. Definizione delle aree attive per la percezione
@@ -246,12 +319,6 @@ class Perception:
 
         # 3. Elaborazione persone ed oggetti di minaccia
         if boxes is not None and len(boxes) > 0:
-            xyxy_list = [
-                self._map_box_to_source(xyxy, transform)
-                for xyxy in boxes.xyxy.cpu().tolist()
-            ]
-            cls_list = boxes.cls.cpu().tolist()
-
             for local_index, (xyxy, cls_id) in enumerate(zip(xyxy_list, cls_list), start=1):
                 class_name = sanitize_atom(self._resolve_class_name(int(cls_id)))
                 if "door" in class_name or class_name == "doorway":
@@ -323,6 +390,19 @@ class Perception:
                     facts.append(f"object({object_id},{class_name},{centroid_x},{centroid_y})")
 
         self._log_detected_objects(frame_id, detected_by_class)
+        self._last_active_areas = active_areas
+        if self._debug_video_path is not None:
+            self._write_debug_frame(
+                frame,
+                frame_id,
+                xyxy_list,
+                cls_list,
+                confidences,
+                track_ids,
+                active_areas,
+                facts,
+                inference_skipped=False,
+            )
 
         self._cached_facts = tuple(facts)
         return PerceptionFrame(
@@ -421,8 +501,13 @@ class Perception:
         *,
         output_path: str,
         num_samples: int = 50,
+        frame_id: int | None = None,
     ) -> None:
-        if self._current_frame is None:
+        if frame_id is None:
+            frame = self._current_frame
+        else:
+            frame = self._read_video_frame(frame_id)
+        if frame is None:
             raise RuntimeError("No current frame is available for explanation")
 
         class_names = self._class_names
@@ -450,38 +535,236 @@ class Perception:
             self._explainer = YOLOExplainer(self._model)
 
         self._explainer.explain_detection(
-            self._current_frame,
+            frame,
             int(matching_ids[0]),
             num_samples=num_samples,
             output_path=output_path,
         )
 
-    def _detect_door_with_vlm(self, frame: np.ndarray) -> Polygon | None:
-        """Interroga il VLM (Gemini) come fallback di emergenza se YOLO fallisce."""
-        if self._vlm is None:
-            return None
+    def _read_video_frame(self, frame_id: int) -> np.ndarray:
+        if frame_id < 0:
+            raise ValueError("Frame ID cannot be negative")
+        capture = cv2.VideoCapture(self._video_path)
+        if not capture.isOpened():
+            capture.release()
+            raise RuntimeError(f"OpenCV cannot reopen video: {self._video_path}")
         try:
-            # Se il classifier è abilitato, proviamo a richiedere la posizione della porta
-            classifier = getattr(self._vlm, "_classifier", None)
-            if classifier is None or getattr(classifier, "is_disabled", False):
-                return None
+            if not capture.set(cv2.CAP_PROP_POS_FRAMES, frame_id):
+                raise RuntimeError(
+                    f"OpenCV cannot seek to frame_id={frame_id} in {self._video_path}"
+                )
+            ok, frame = capture.read()
+            if not ok:
+                raise RuntimeError(
+                    f"OpenCV cannot read frame_id={frame_id} from {self._video_path}"
+                )
+            return frame
+        finally:
+            capture.release()
 
-            h, w = frame.shape[:2]
-            # Utilizza il modello Gemini per individuare la porta
-            prompt = "Locate the main entrance or door in this image. Return normalized bounding box coordinates as [ymin, xmin, ymax, xmax]."
-            response = classifier.analyze_image(frame, prompt) if hasattr(classifier, "analyze_image") else None
+    def _detect_door_with_vlm(self, frame: np.ndarray) -> Polygon | None:
+        """Create a one-shot locator only after YOLO finds no door."""
+        if self._door_locator_factory is None:
+            return None
+        if self._logger is not None:
+            self._logger.info(
+                "YOLO did not detect a door; requesting one Gemini fallback analysis.",
+                console=True,
+            )
 
-            if isinstance(response, (list, tuple)) and len(response) == 4:
-                ymin, xmin, ymax, xmax = response
-                x1, y1 = float(xmin * w), float(ymin * h)
-                x2, y2 = float(xmax * w), float(ymax * h)
-                return box(x1, y1, x2, y2)
-        except Exception:
-            pass
-        return None
+        locator = self._door_locator_factory()
+        self._door_locator_factory = None
+        try:
+            location = locator.locate_door(frame)
+        finally:
+            close_method = getattr(locator, "close", None)
+            if callable(close_method):
+                close_method()
+
+        if location is None:
+            return None
+
+        xmin, ymin, xmax, ymax, confidence = location
+        if confidence < self._VLM_DOOR_MIN_CONFIDENCE:
+            if self._logger is not None:
+                self._logger.warning(
+                    (
+                        "Gemini door detection rejected: "
+                        f"confidence={confidence:.2f} is below "
+                        f"{self._VLM_DOOR_MIN_CONFIDENCE:.2f}."
+                    ),
+                    console=True,
+                )
+            return None
+
+        height, width = frame.shape[:2]
+        polygon = box(xmin * width, ymin * height, xmax * width, ymax * height)
+        if polygon.is_empty or polygon.area <= 0:
+            raise RuntimeError("Gemini returned an invalid door bounding box")
+        return polygon
 
     def close(self) -> None:
         self._capture.release()
+        if self._debug_video_writer is not None:
+            self._debug_video_writer.release()
+            self._debug_video_writer = None
+
+    def _write_debug_frame(
+        self,
+        frame: np.ndarray,
+        frame_id: int,
+        xyxy_list: list[list[float]],
+        cls_list: list[float],
+        confidences: list[float],
+        track_ids: list[int | float],
+        areas: list[Area],
+        facts: list[str],
+        *,
+        inference_skipped: bool,
+    ) -> None:
+        annotated = frame.copy()
+        in_area_ids: set[str] = set()
+        threat_ids: set[str] = set()
+        postures: dict[str, str] = {}
+        for fact in facts:
+            if fact.startswith("in_area(") and fact.endswith(")"):
+                args = fact[len("in_area(") : -1].split(",", maxsplit=1)
+                if len(args) == 2:
+                    in_area_ids.add(args[1])
+            elif fact.startswith("threat_object(") and fact.endswith(")"):
+                threat_ids.add(fact[len("threat_object(") : -1])
+            elif fact.startswith("has_posture(") and fact.endswith(")"):
+                args = fact[len("has_posture(") : -1].split(",", maxsplit=1)
+                if len(args) == 2:
+                    postures[args[0]] = args[1]
+
+        for area in areas:
+            points = np.rint(np.asarray(area.polygon.exterior.coords)).astype(np.int32)
+            cv2.polylines(annotated, [points], True, (0, 255, 255), 2)
+            anchor_x, anchor_y = points[0]
+            cv2.putText(
+                annotated,
+                f"{area.area_id}:{area.area_type}",
+                (int(anchor_x), max(18, int(anchor_y) - 6)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                (0, 255, 255),
+                2,
+                cv2.LINE_AA,
+            )
+
+        for index, (xyxy, class_id) in enumerate(zip(xyxy_list, cls_list), start=1):
+            class_name = sanitize_atom(self._resolve_class_name(int(class_id)))
+            object_id = (
+                int(track_ids[index - 1])
+                if index - 1 < len(track_ids)
+                else index
+            )
+            object_key = str(object_id)
+            confidence = confidences[index - 1] if index - 1 < len(confidences) else 0.0
+            if object_key in threat_ids:
+                color = (0, 0, 255)
+            elif class_name == "person":
+                color = (0, 165, 255) if object_key in in_area_ids else (255, 180, 0)
+            else:
+                color = (0, 255, 0) if "door" in class_name else (255, 255, 0)
+
+            x1, y1, x2, y2 = (int(round(value)) for value in xyxy)
+            cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
+            label = f"{class_name} id={object_id} conf={confidence:.2f}"
+            if object_key in postures:
+                label += f" {postures[object_key]}"
+            cv2.putText(
+                annotated,
+                label,
+                (x1, max(18, y1 - 6)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.5,
+                color,
+                2,
+                cv2.LINE_AA,
+            )
+
+        if inference_skipped:
+            for fact in facts:
+                if not fact.startswith("object(") or not fact.endswith(")"):
+                    continue
+                args = fact[len("object(") : -1].split(",", maxsplit=3)
+                if len(args) != 4:
+                    continue
+                object_id, class_name, x_value, y_value = args
+                try:
+                    center = (int(x_value), int(y_value))
+                except ValueError:
+                    continue
+                color = (0, 165, 255) if object_id in in_area_ids else (255, 180, 0)
+                if object_id in threat_ids:
+                    color = (0, 0, 255)
+                cv2.circle(annotated, center, 6, color, -1)
+                cv2.putText(
+                    annotated,
+                    f"{class_name} id={object_id} cached",
+                    (center[0] + 8, max(18, center[1])),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    color,
+                    2,
+                    cv2.LINE_AA,
+                )
+
+        inference_label = "cached facts" if inference_skipped else "fresh inference"
+        lines = [
+            f"frame={frame_id} time={frame_id / self._fps:.2f}s {inference_label}",
+            *facts,
+        ]
+        if not facts:
+            lines.append("No perception facts")
+        max_lines = 12
+        if len(lines) > max_lines:
+            lines = lines[: max_lines - 1] + [f"... {len(lines) - max_lines + 1} more facts"]
+
+        frame_height, frame_width = annotated.shape[:2]
+        line_height = 18
+        panel_width = min(frame_width, 520)
+        panel_height = min(frame_height, 8 + len(lines) * line_height)
+        overlay = annotated.copy()
+        cv2.rectangle(overlay, (0, 0), (panel_width, panel_height), (0, 0, 0), -1)
+        cv2.addWeighted(overlay, 0.7, annotated, 0.3, 0, annotated)
+        for line_index, line in enumerate(lines):
+            cv2.putText(
+                annotated,
+                line[:72],
+                (8, 18 + line_index * line_height),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.45,
+                (255, 255, 255),
+                1,
+                cv2.LINE_AA,
+            )
+
+        if self._debug_video_writer is None:
+            if self._debug_video_path is None:
+                raise RuntimeError("Perception debug video path is not configured")
+            self._debug_video_path.parent.mkdir(parents=True, exist_ok=True)
+            self._debug_video_writer = cv2.VideoWriter(
+                str(self._debug_video_path),
+                cv2.VideoWriter_fourcc(*"mp4v"),
+                self._fps,
+                (frame_width, frame_height),
+            )
+            if not self._debug_video_writer.isOpened():
+                self._debug_video_writer.release()
+                self._debug_video_writer = None
+                raise RuntimeError(
+                    f"Cannot create perception debug video: {self._debug_video_path}"
+                )
+            if self._logger is not None:
+                self._logger.info(
+                    f"Perception debug video: {self._debug_video_path}",
+                    console=True,
+                )
+
+        self._debug_video_writer.write(annotated)
 
     @property
     def fps(self) -> float:

@@ -38,6 +38,13 @@ def test_quick_start_uses_selected_scenario_and_video(
     assert args.lime_num_samples == 30
 
 
+def test_default_gemini_model_uses_current_flash_model() -> None:
+    args = build_parser().parse_args([])
+
+    assert args.vlm_model == "gemini-3.5-flash-lite"
+    assert args.frame_skip == 1
+
+
 def test_scenario_picker_lists_runnable_use_cases_and_uses_selection(
     tmp_path: Path,
 ) -> None:

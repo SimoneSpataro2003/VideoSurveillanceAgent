@@ -13,6 +13,7 @@ except ImportError:  # pragma: no cover - exercised only when dependency is miss
     genai_types = None
 
 import cv2
+import numpy as np
 
 from ...model.types import CandidateAnomaly, VLMResult
 from ..config import SUPPORTED_VLM_INPUT_MODES
@@ -20,7 +21,9 @@ from ..media.writer import write_clip_video
 from ..protocols import VisualLanguageClassifier
 from .gemini_payload import (
     GEMINI_GENERATION_CONFIG,
+    GEMINI_DOOR_LOCATION_CONFIG,
     build_gemini_prompt,
+    parse_gemini_door_location,
     parse_gemini_response,
 )
 
@@ -28,7 +31,7 @@ if TYPE_CHECKING:
     from ..models import ExtractedClip
 
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 INLINE_VIDEO_MAX_BYTES = 20 * 1024 * 1024
 VIDEO_MIME_TYPE = "video/mp4"
 
@@ -129,6 +132,59 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
             anomaly=parsed_response["anomalous"],
             reason=parsed_response["reason"],
         )
+
+    def locate_door(
+        self,
+        frame: np.ndarray,
+    ) -> tuple[float, float, float, float, float] | None:
+        """Locate the main door in a frame using normalized xyxy coordinates."""
+        if genai_types is None:
+            raise RuntimeError(
+                "google-genai is not installed. Install it to use the Gemini VLM backend."
+            )
+        ok, encoded = cv2.imencode(
+            ".jpg",
+            frame,
+            [int(cv2.IMWRITE_JPEG_QUALITY), 90],
+        )
+        if not ok:
+            raise RuntimeError("Failed to encode frame for Gemini door detection")
+
+        image_part = genai_types.Part.from_bytes(
+            data=encoded.tobytes(),
+            mime_type="image/jpeg",
+        )
+        height, width = frame.shape[:2]
+        prompt = (
+            "Inspect this surveillance-camera image and locate the main physical "
+            "entrance door or doorway that a person could use to enter the building. "
+            f"The complete original frame is {width} pixels wide and {height} pixels "
+            "high. Return coordinates normalized relative to this full frame: "
+            "xmin=x_pixel/width, ymin=y_pixel/height, xmax=x_pixel/width, "
+            "ymax=y_pixel/height. Do not return pixel coordinates or coordinates "
+            "relative to a crop or resized image. "
+            "The camera may view it from any angle or orientation, including "
+            "overhead, from the side, tilted, diagonal, or rotated so the door "
+            "appears horizontal or upside down in the image. Do not assume the "
+            "door is vertical, taller than it is wide, or front-facing, and do "
+            "not require a visible handle or readable sign. Use visible door "
+            "frame, hinges, threshold, and surrounding wall context to distinguish "
+            "it from windows, furniture, and other rectangular objects. If the "
+            "entrance is identifiable despite the camera angle or orientation, "
+            "set found to true. Set found to false only when the image does not "
+            "provide enough visual evidence to identify a plausible entrance. "
+            "Analyze the full image, including its bottom and side edges. If the "
+            "door touches or is partly cut off by an image edge, return the "
+            "visible portion and clip the bounding box to the frame boundaries. "
+            "Return a tight bounding box as normalized "
+            "[xmin, ymin, xmax, ymax] coordinates between 0 and 1, plus your "
+            "confidence between 0 and 1. Respond only with the requested JSON."
+        )
+        response = self._generate_content(
+            [prompt, image_part],
+            config=GEMINI_DOOR_LOCATION_CONFIG,
+        )
+        return parse_gemini_door_location(response)
 
     def _build_request_payload(
         self,
@@ -362,12 +418,17 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
         except Exception:
             return
 
-    def _generate_content(self, payload: list[Any]) -> Any:
+    def _generate_content(
+        self,
+        payload: list[Any],
+        *,
+        config: dict[str, Any] = GEMINI_GENERATION_CONFIG,
+    ) -> Any:
         try:
             return self._client.models.generate_content(
                 model=self._model,
                 contents=payload,
-                config=GEMINI_GENERATION_CONFIG,
+                config=config,
             )
         except Exception as exc:
             raise RuntimeError(f"Gemini API request failed: {exc}") from exc

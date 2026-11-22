@@ -1,23 +1,16 @@
-<<<<<<< HEAD
-A Neuro-Symbolic Agent for Video Anomaly Detection
-
-Alessia Donata Camarda · Simona Perri · Simone Spataro
-
-A local, explainable AI system for real-time video anomaly detection. Combines YOLO-World (open-vocabulary object and dynamic door detection) and YOLO-Pose (posture analysis) with a DP-SR logical solver (ASP) and visual explainability (SHAP) to detect intrusions with zero manual setup and no external API reliance.
-## Run the agent
-
-From the project root:
-=======
 # A Neuro-Symbolic Agent for Video Anomaly Detection
 
 **Alessia Donata Camarda · Simona Perri · Simone Spataro**
 
-A local, explainable AI system for real-time video anomaly detection. Combines YOLO-World (open-vocabulary object and dynamic door detection) and YOLO-Pose (posture analysis) with a DP-SR logical solver (ASP) and visual explainability (SHAP) to detect intrusions with zero manual setup and no external API reliance.
->>>>>>> 03bd3485bb1286a0a10f9365b5b35ae2d2ba46fc
+A local video anomaly detection system combining YOLO-World object detection,
+YOLO-Pose posture analysis, a DP-SR logical solver (ASP), and optional Gemini
+Vision-Language Model support.
 
-### Run the agent
+## Run the agent
+
+From the project root:
+
 ```bash
-<<<<<<< HEAD
 uv run python agent.py
 ```
 
@@ -28,16 +21,27 @@ LIME explanations for confirmed anomalies using 30 samples; candidate
 anomalies are explained automatically. Enter the menu number at each prompt,
 or `q` to exit.
 
-Advanced options remain available, for example `--frame-skip 1` to run YOLO on
-every frame, `--lime-num-samples 50` to adjust explanation detail, or
+Advanced options remain available, for example `--frame-skip 3` to reduce YOLO
+inference frequency, `--lime-num-samples 50` to adjust explanation detail, or
 `--video-path path/to/video.mp4` to select a video without the prompt. Run
 `uv run python agent.py --help` to see all options.
 
-YOLO inference runs every 3 frames by default and reuses the latest detections
-for intervening frames. LIME saves one explanation per anomaly episode; by
+Each run writes `outputs/perception_debug.mp4` with tracking boxes, the
+entrance area, and the perception facts sent to the reasoner. The video includes
+every source frame; when frame skipping is enabled, it marks frames where
+detections and facts are reused instead of recomputed.
+
+YOLO inference runs on every frame by default. LIME saves one explanation per
+anomaly episode; by
 default, another is saved after 5 seconds without anomalies. Results are stored
 under `outputs/explanations/`.
-=======
-uv run python -m agent --scenario docs/examples/thief --video-path docs/examples/thief/Burglary1.mp4 --yolo-model models/yolov8s-worldv2.pt
-```
->>>>>>> 03bd3485bb1286a0a10f9365b5b35ae2d2ba46fc
+
+If YOLO-World cannot detect a door in the first analyzed frame, the agent can
+ask Gemini to locate it as a one-time fallback. Set `GOOGLE_API_KEY` or
+`GEMINI_API_KEY` to enable this; Gemini is not initialized unless the fallback
+is needed, and its client is closed immediately after that single request.
+Only that still frame is sent to Google. Gemini is not used to analyze anomaly
+clips; VLM anomaly validation is disabled. For strict local-only
+processing, do not configure a Gemini key and provide `areas.json` if YOLO
+cannot find the door. The returned box is accepted only when its confidence is
+at least 0.4.

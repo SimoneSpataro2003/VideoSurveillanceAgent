@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
+import pytest
+import cv2
 from shapely.geometry import Polygon
 
 from agent.model.types import Area
@@ -46,6 +48,9 @@ class FakeCapture:
             return False, None
         return True, self._frames.pop(0)
 
+    def release(self):
+        pass
+
 
 class FakeModel:
     names = {0: "person"}
@@ -80,9 +85,14 @@ def make_perception(*, detections, frame_count=1, frame_skip=1):
     perception._last_known_door_polygons = []
     perception._logged_dynamic_area_mode = False
     perception._logger = None
-    perception._vlm = None
-    perception._vlm_fallback_attempted = False
+    perception._door_locator_factory = None
+    perception._door_fallback_configured = False
+    perception._door_fallback_attempted = False
     perception._frame_skip = frame_skip
+    perception._debug_video_path = None
+    perception._debug_video_writer = None
+    perception._last_active_areas = []
+    perception._fps = 30.0
     perception._cached_facts = None
     perception._capture = FakeCapture(frame_count)
     perception._model = FakeModel(detections)
@@ -97,6 +107,160 @@ def make_perception(*, detections, frame_count=1, frame_skip=1):
 
 
 class TestPerceptionPipeline:
+    def test_debug_video_writes_annotated_full_resolution_frames(self, tmp_path):
+        perception = make_perception(
+            detections=[([100, 50, 300, 400], 0.9, 7)],
+        )
+        debug_path = tmp_path / "perception_debug.mp4"
+        perception._debug_video_path = debug_path
+        writer = mock.Mock()
+        writer.isOpened.return_value = True
+
+        with mock.patch(
+            "agent.vision.perception.cv2.VideoWriter",
+            return_value=writer,
+        ) as writer_factory, redirect_stdout(io.StringIO()):
+            frame = perception.next_frame()
+
+        writer_factory.assert_called_once()
+        writer.write.assert_called_once()
+        annotated = writer.write.call_args.args[0]
+        assert annotated.shape == (480, 640, 3)
+        assert not np.array_equal(
+            annotated,
+            np.full((480, 640, 3), 100, dtype=np.uint8),
+        )
+        assert any(fact.startswith("object(7,person,") for fact in frame.facts)
+        assert debug_path.parent.is_dir()
+        perception.close()
+        writer.release.assert_called_once()
+
+    def test_debug_video_includes_cached_frames_without_changing_frame_skip(
+        self,
+        tmp_path,
+    ):
+        perception = make_perception(
+            detections=[([100, 50, 300, 400], 0.9, 7)],
+            frame_count=3,
+            frame_skip=3,
+        )
+        perception._debug_video_path = tmp_path / "perception_debug.mp4"
+        writer = mock.Mock()
+        writer.isOpened.return_value = True
+
+        with mock.patch(
+            "agent.vision.perception.cv2.VideoWriter",
+            return_value=writer,
+        ), redirect_stdout(io.StringIO()):
+            frames = [perception.next_frame() for _ in range(3)]
+
+        assert len(frames) == 3
+        assert len(perception._model.track_calls) == 1
+        assert writer.write.call_count == 3
+        assert frames[1].facts == frames[0].facts
+        assert frames[2].facts == frames[0].facts
+
+    def test_vlm_fallback_runs_once_when_yolo_does_not_find_a_door(self):
+        perception = make_perception(detections=[], frame_count=2)
+        perception._manual_areas = []
+        door_locator = mock.Mock(
+            locate_door=mock.Mock(return_value=(0.2, 0.1, 0.8, 0.9, 0.4))
+        )
+        locator_factory = mock.Mock(return_value=door_locator)
+        perception._door_locator_factory = locator_factory
+        perception._door_fallback_configured = True
+
+        with redirect_stdout(io.StringIO()):
+            frames = [perception.next_frame(), perception.next_frame()]
+
+        door_locator.locate_door.assert_called_once()
+        locator_factory.assert_called_once()
+        door_locator.close.assert_called_once()
+        assert perception._door_locator_factory is None
+        assert "area(door_roi,entrance_zone)" in frames[0].facts
+        assert "area(door_roi,entrance_zone)" in frames[1].facts
+
+    def test_vlm_fallback_is_not_called_when_yolo_detects_a_door(self):
+        perception = make_perception(
+            detections=[([100, 50, 500, 400], 0.9, 1)],
+        )
+        perception._manual_areas = []
+        perception._class_names = {0: "door"}
+        door_locator = mock.Mock()
+        locator_factory = mock.Mock(return_value=door_locator)
+        perception._door_locator_factory = locator_factory
+
+        with redirect_stdout(io.StringIO()):
+            frame = perception.next_frame()
+
+        door_locator.locate_door.assert_not_called()
+        locator_factory.assert_not_called()
+        assert perception._door_locator_factory is None
+        assert "area(door_roi,entrance_zone)" in frame.facts
+
+    def test_vlm_fallback_is_not_called_when_manual_area_is_configured(self):
+        perception = make_perception(detections=[])
+        door_locator = mock.Mock()
+        locator_factory = mock.Mock(return_value=door_locator)
+        perception._door_locator_factory = locator_factory
+
+        with redirect_stdout(io.StringIO()):
+            frame = perception.next_frame()
+
+        door_locator.locate_door.assert_not_called()
+        locator_factory.assert_not_called()
+        assert "area(door_roi,entrance_zone)" in frame.facts
+
+    def test_missing_vlm_door_detection_keeps_configuration_error_explicit(self):
+        perception = make_perception(detections=[])
+        perception._manual_areas = []
+        perception._door_locator_factory = lambda: mock.Mock(
+            locate_door=mock.Mock(return_value=None)
+        )
+        perception._door_fallback_configured = True
+
+        with redirect_stdout(io.StringIO()):
+            with pytest.raises(RuntimeError, match="Neither YOLO nor Gemini"):
+                perception.next_frame()
+
+    def test_low_confidence_vlm_door_box_is_rejected(self):
+        perception = make_perception(detections=[])
+        perception._manual_areas = []
+        perception._door_locator_factory = lambda: mock.Mock(
+            locate_door=mock.Mock(return_value=(0.2, 0.1, 0.8, 0.9, 0.2))
+        )
+        perception._door_fallback_configured = True
+
+        with redirect_stdout(io.StringIO()):
+            with pytest.raises(RuntimeError, match="Neither YOLO nor Gemini"):
+                perception.next_frame()
+
+    @pytest.mark.parametrize(
+        "frame_shape, expected_bounds",
+        [
+            ((720, 1280, 3), (256.0, 72.0, 1024.0, 648.0)),
+            ((480, 640, 3), (128.0, 48.0, 512.0, 432.0)),
+        ],
+    )
+    def test_vlm_box_scales_proportionally_to_full_frame_resolution(
+        self,
+        frame_shape,
+        expected_bounds,
+    ):
+        perception = Perception.__new__(Perception)
+        locator = mock.Mock(
+            locate_door=mock.Mock(return_value=(0.2, 0.1, 0.8, 0.9, 0.8))
+        )
+        perception._door_locator_factory = lambda: locator
+        perception._logger = None
+
+        polygon = perception._detect_door_with_vlm(
+            np.zeros(frame_shape, dtype=np.uint8)
+        )
+
+        assert polygon.bounds == expected_bounds
+        locator.close.assert_called_once()
+
     def test_inference_preprocessing_trims_letterbox_and_restores_coordinates(self):
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         frame[:, 160:1120] = 100
@@ -109,6 +273,36 @@ class TestPerceptionPipeline:
             [10, 20, 100, 200],
             transform,
         ) == [175, 30, 310, 300]
+
+    def test_explanation_reads_the_requested_video_frame(self):
+        perception = Perception.__new__(Perception)
+        perception._video_path = "source.mp4"
+        perception._class_names = {0: "person"}
+        perception._explainer = mock.Mock()
+        frame = np.full((2, 3, 3), 10, dtype=np.uint8)
+        capture = mock.Mock()
+        capture.isOpened.return_value = True
+        capture.set.return_value = True
+        capture.read.return_value = (True, frame)
+
+        with mock.patch(
+            "agent.vision.perception.cv2.VideoCapture",
+            return_value=capture,
+        ):
+            perception.explain_detection(
+                "person",
+                output_path="explanation.jpg",
+                frame_id=12,
+            )
+
+        capture.set.assert_called_once_with(cv2.CAP_PROP_POS_FRAMES, 12)
+        capture.release.assert_called_once()
+        perception._explainer.explain_detection.assert_called_once_with(
+            frame,
+            0,
+            num_samples=50,
+            output_path="explanation.jpg",
+        )
 
     def test_overlapping_door_labels_produce_one_area(self):
         detections = [

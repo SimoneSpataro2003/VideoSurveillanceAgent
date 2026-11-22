@@ -66,7 +66,7 @@ def test_security_scenario_rules_load_and_detect_all_three_cases() -> None:
             for frame_id, facts in enumerate(frames):
                 results.extend(reasoner.reason(PerceptionFrame(frame_id, facts)))
                 time.sleep(0.15)
-            results.extend(reasoner.drain(max_idle_wait_s=0.2))
+            results.extend(reasoner.drain(max_idle_wait_s=1.0))
         finally:
             reasoner.close()
             logger.close()

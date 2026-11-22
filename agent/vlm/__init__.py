@@ -10,7 +10,7 @@ from .backends.gemini_payload import (
     GEMINI_RESPONSE_SCHEMA,
 )
 from .config import SUPPORTED_VLM_INPUT_MODES, VLMConfig
-from .factory import build_visual_language_classifier
+from .factory import build_gemini_door_locator, build_visual_language_classifier
 from .media.extractor import ClipExtractor
 from .media.saver import NON_FILENAME_RE, VlmInputSaver
 from .models import ExtractedClip, FrameImage
@@ -35,5 +35,6 @@ __all__ = [
     "VlmInputSaver",
     "VisualLanguageClassifier",
     "VisualReasoner",
+    "build_gemini_door_locator",
     "build_visual_language_classifier",
 ]

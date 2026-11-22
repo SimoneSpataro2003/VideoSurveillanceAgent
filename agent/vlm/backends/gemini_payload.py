@@ -31,6 +31,100 @@ GEMINI_GENERATION_CONFIG = {
     "response_mime_type": "application/json",
     "response_json_schema": GEMINI_RESPONSE_SCHEMA,
 }
+_DOOR_BBOX_COORDINATE_TOLERANCE = 0.1
+GEMINI_DOOR_LOCATION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "found": {"type": "boolean"},
+        "bbox": {
+            "type": "array",
+            "items": {
+                "type": "number",
+                "minimum": -_DOOR_BBOX_COORDINATE_TOLERANCE,
+                "maximum": 1 + _DOOR_BBOX_COORDINATE_TOLERANCE,
+            },
+            "minItems": 4,
+            "maxItems": 4,
+        },
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+    },
+    "required": ["found", "bbox", "confidence"],
+}
+GEMINI_DOOR_LOCATION_CONFIG = {
+    "response_mime_type": "application/json",
+    "response_json_schema": GEMINI_DOOR_LOCATION_SCHEMA,
+}
+
+
+def parse_gemini_door_location(
+    response_payload: Any,
+) -> tuple[float, float, float, float, float] | None:
+    prompt_feedback = getattr(response_payload, "prompt_feedback", None)
+    block_reason = getattr(prompt_feedback, "block_reason", None)
+    if isinstance(block_reason, str) and block_reason.strip():
+        raise RuntimeError(f"Gemini door-location response blocked: {block_reason}")
+
+    parsed = getattr(response_payload, "parsed", None)
+    if isinstance(parsed, dict):
+        raw_payload = parsed
+    else:
+        raw_text = getattr(response_payload, "text", None)
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            raise RuntimeError("Gemini door-location response is empty")
+        try:
+            raw_payload = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(
+                "Gemini door-location response returned invalid JSON"
+            ) from exc
+
+    found = raw_payload.get("found")
+    if not isinstance(found, bool):
+        raise RuntimeError("Gemini door-location response is missing boolean 'found'")
+    if not found:
+        return None
+
+    bbox = raw_payload.get("bbox")
+    confidence = raw_payload.get("confidence")
+    if (
+        not isinstance(bbox, list)
+        or len(bbox) != 4
+        or any(not isinstance(value, (int, float)) for value in bbox)
+        or not isinstance(confidence, (int, float))
+    ):
+        raise RuntimeError(
+            "Gemini door-location response must include a 4-value bbox and confidence"
+        )
+
+    xmin, ymin, xmax, ymax = (float(value) for value in bbox)
+    confidence = float(confidence)
+    if not 0 <= confidence <= 1:
+        raise RuntimeError(
+            f"Gemini door-location confidence is out of range: {confidence}"
+        )
+
+    coordinates = (xmin, ymin, xmax, ymax)
+    if any(
+        not -_DOOR_BBOX_COORDINATE_TOLERANCE
+        <= coordinate
+        <= 1 + _DOOR_BBOX_COORDINATE_TOLERANCE
+        for coordinate in coordinates
+    ):
+        raise RuntimeError(
+            f"Gemini door-location bbox exceeds frame bounds: {coordinates}"
+        )
+
+    xmin, ymin, xmax, ymax = (
+        min(1.0, max(0.0, coordinate)) for coordinate in coordinates
+    )
+    if xmin >= xmax or ymin >= ymax:
+        raise RuntimeError(
+            "Gemini door-location bbox has no visible area after clipping "
+            f"to frame bounds: raw={coordinates}, "
+            f"clipped={(xmin, ymin, xmax, ymax)}"
+        )
+
+    return xmin, ymin, xmax, ymax, confidence
 
 
 def build_gemini_prompt(

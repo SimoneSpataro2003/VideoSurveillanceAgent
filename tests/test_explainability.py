@@ -18,6 +18,7 @@ class FakePerception:
         self._frames = iter(frames)
         self._ended = False
         self.explanations: list[tuple[str, str, int]] = []
+        self.explanation_frame_ids: list[int | None] = []
 
     def has_ended(self) -> bool:
         return self._ended
@@ -35,8 +36,10 @@ class FakePerception:
         *,
         output_path: str,
         num_samples: int,
+        frame_id: int | None = None,
     ) -> None:
         self.explanations.append((target_class, output_path, num_samples))
+        self.explanation_frame_ids.append(frame_id)
 
     def close(self) -> None:
         pass
@@ -78,6 +81,9 @@ class FakeLogger:
         pass
 
     def anomaly(self, *_args, **_kwargs) -> None:
+        pass
+
+    def warning(self, *_args, **_kwargs) -> None:
         pass
 
 
@@ -217,6 +223,27 @@ def test_explicit_lime_explains_confirmed_anomaly_once_per_episode(tmp_path: Pat
     assert len(perception.explanations) == 1
     assert "break_in" in perception.explanations[0][1]
     assert Path(perception.explanations[0][1]).parent.name == "explanations"
+
+
+def test_confirmed_lime_uses_event_frame_if_object_is_absent_from_current_frame(
+    tmp_path: Path,
+) -> None:
+    frames = [
+        PerceptionFrame(0, ("object(7,person,100,200)",)),
+        PerceptionFrame(1, ("object(8,person,105,200)",)),
+    ]
+    anomaly = Anomaly("7", 0, 0, "break_in_attempt")
+    agent, perception = build_agent(
+        frames=frames,
+        results=[ReasoningResult((), ()), ReasoningResult((anomaly,), ())],
+        explain_lime=True,
+    )
+    agent._output_dir = tmp_path
+
+    agent.run()
+
+    assert len(perception.explanations) == 1
+    assert perception.explanation_frame_ids == [0]
 
 
 def test_explain_detection_defaults_to_50_samples_and_targets_requested_class() -> None:
