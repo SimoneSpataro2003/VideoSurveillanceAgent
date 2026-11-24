@@ -761,7 +761,7 @@ class Perception:
             if self._logger is not None:
                 self._logger.info(
                     f"Perception debug video: {self._debug_video_path}",
-                    console=True,
+                    console=False,
                 )
 
         self._debug_video_writer.write(annotated)

@@ -113,6 +113,7 @@ class TestPerceptionPipeline:
         )
         debug_path = tmp_path / "perception_debug.mp4"
         perception._debug_video_path = debug_path
+        perception._logger = mock.Mock()
         writer = mock.Mock()
         writer.isOpened.return_value = True
 
@@ -132,6 +133,10 @@ class TestPerceptionPipeline:
         )
         assert any(fact.startswith("object(7,person,") for fact in frame.facts)
         assert debug_path.parent.is_dir()
+        perception._logger.info.assert_called_once_with(
+            f"Perception debug video: {debug_path}",
+            console=False,
+        )
         perception.close()
         writer.release.assert_called_once()
 

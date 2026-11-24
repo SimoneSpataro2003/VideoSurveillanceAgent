@@ -437,7 +437,7 @@ def _choose_scenario_video(scenario_dir: Path) -> Path | None:
     print("  q. Esci")
 
     while True:
-        choice = input("Seleziona il video [1]: ").strip() or "1"
+        choice = input("Seleziona il video: ").strip() or "1"
         if choice.lower() == "q":
             return None
         if choice.isdecimal() and 1 <= int(choice) <= len(candidates):
