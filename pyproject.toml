@@ -7,11 +7,9 @@ requires-python = ">=3.10,<3.11"
 dependencies = [
   "google-genai",
   "lap>=0.5.12",
-  "lime>=0.2.0.1",
   "opencv-python==4.11.0.86",
   "pillow>=12.2.0",
   "rich",
-  "scikit-image>=0.25.2",
   "shap>=0.49.1",
   "shapely==2.0.7",
   "ultralytics==8.4.14",

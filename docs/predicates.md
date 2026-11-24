@@ -23,7 +23,7 @@ These predicates are generated automatically at each reasoning step.
 ### `object(ID, Class, X, Y)`
 Represents a detected object in the given frame.
 
-- `ID`: tracking identifier assigned by the detector
+- `ID`: compact identifier normalized by perception for the current video
 - `Class`: predicted object class
 - `X`, `Y`: coordinates of the center of the bounding box
 
@@ -32,7 +32,32 @@ The coordinate system follows the standard image convention:
 - X increases from left to right
 - Y increases from top to bottom
 
-The identifier `ID` is intended to remain stable across consecutive frames, allowing object tracking over time.
+Perception maps detector tracking IDs to compact IDs and uses spatial continuity
+when the detector changes an ID for the same object. IDs start at `1` for each
+video and are not the detector's raw tracking IDs.
+
+---
+
+### `wearing_face_covering(PersonID, Class)`
+
+Represents a detected face covering associated with a person.
+
+- `PersonID`: normalized identifier of the person
+- `Class`: detected covering class, such as `mask`, `helmet`, or `hood`
+
+The perception module emits this predicate only when a covering detection is
+associated with a detected person. Object-only detections must fall within the
+upper region of the person's box; semantic detections such as "person wearing a
+hood" are matched to the overlapping person box. The covering is represented by
+the person's box in diagnostic video, not by an additional overlapping object
+box.
+
+---
+
+### `person_tool_overlap(PersonID, ToolID)`
+
+Represents a positive-area intersection between a person's bounding box and a
+detected suspicious-tool bounding box. Even a small overlap is reported.
 
 ---
 

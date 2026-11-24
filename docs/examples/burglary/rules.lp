@@ -14,3 +14,10 @@
 
 % 4. LIVELLO 3: ACCESSO NORMALE (Basso Rischio / Proprietario o Studente)
 #temp normal_access(ID, @now) :- person_at_door(ID), not anomaly(ID, break_in_attempt, @now), not candidate_anomaly(ID, posture_anomaly, suspicious_posture, @now).
+
+% Segnali aggiuntivi di intrusione nello scenario burglary.
+anomaly(ID, restricted_area_entry, @now) :- object(ID, person, _, _), in_area(AreaID, ID), area(AreaID, restricted), not in_area(AreaID, ID) at least 1 in {1}.
+
+candidate_anomaly(ID, entrance_loitering, "Person remains in an entrance area", Start, @now) :- object(ID, person, _, _), in_area(AreaID, ID) at least 2 in {1, 2}, in_area(AreaID, ID), area(AreaID, entrance), Start = @now - 2.
+
+candidate_anomaly(ID, suspicious_crouching, "Person is crouching in an entrance area", @now) :- object(ID, person, _, _), in_area(AreaID, ID), area(AreaID, entrance), has_posture(ID, crouched).

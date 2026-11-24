@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
 
+from ..common.text import sanitize_filename_component
+
 if TYPE_CHECKING:
     from ..model.types import Area
 
@@ -64,26 +66,6 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         default=1,
         help="Run YOLO inference once every N frames, reusing the latest facts in between.",
-    )
-    parser.add_argument(
-        "--explain-lime",
-        action="store_true",
-        help="Also generate LIME explanations for confirmed anomalies (once per event).",
-    )
-    parser.add_argument(
-        "--lime-num-samples",
-        type=_positive_int,
-        default=50,
-        help="Number of LIME samples per explanation (default: 50).",
-    )
-    parser.add_argument(
-        "--lime-event-gap-seconds",
-        type=_positive_float,
-        default=5.0,
-        help=(
-            "Minimum quiet interval before saving another anomaly explanation "
-            "(default: 5 seconds)."
-        ),
     )
     parser.add_argument(
         "--output-dir",
@@ -203,6 +185,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         runtime_paths = resolve_runtime_paths(args)
         output_dir = Path(args.output_dir)
+        video_name = sanitize_filename_component(runtime_paths.video_path.stem)
         output_dir.mkdir(parents=True, exist_ok=True)
         event_logger = EventLogger(log_path=str(output_dir / "agent.log"))
         areas_text = (
@@ -219,9 +202,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"vlm_max_frames={args.vlm_max_frames} "
                 f"vlm_workers={args.vlm_workers} "
                 f"save_vlm_input={args.save_vlm_input} "
-                f"explain_lime={args.explain_lime} "
-                f"lime_num_samples={args.lime_num_samples} "
-                f"lime_event_gap_seconds={args.lime_event_gap_seconds} "
                 f"dpsr_debug={args.dpsr_debug}"
             ),
         )
@@ -261,7 +241,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         #risoluzione ritardata del device (l'import di torch avviene ora, mentre Java è già in caricamento)
         yolo_device = args.yolo_device or _default_yolo_device()
 
-        gemini_api_key = _resolve_vlm_api_key(args.vlm_api_key)
+        door_detection_enabled = _is_burglary_scenario(args.scenario)
+        gemini_api_key = (
+            _resolve_vlm_api_key(args.vlm_api_key)
+            if door_detection_enabled
+            else None
+        )
         door_locator_factory = None
         if gemini_api_key is not None:
             api_key = gemini_api_key
@@ -279,8 +264,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             areas=areas,
             logger=event_logger,
             door_locator_factory=door_locator_factory,
+            door_detection_enabled=door_detection_enabled,
             frame_skip=args.frame_skip,
-            debug_video_path=output_dir / "perception_debug.mp4",
+            debug_video_path=output_dir / "video" / f"{video_name}.mp4",
         )
 
         # 4. Configurazione VLM
@@ -309,10 +295,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             visual_language_model=visual_language_model,
             logger=event_logger,
             log_facts=True,
-            explain_lime=args.explain_lime,
-            lime_num_samples=args.lime_num_samples,
-            lime_event_gap_seconds=args.lime_event_gap_seconds,
-            output_dir=output_dir,
         )
         agent.run()
         return 0
@@ -349,6 +331,10 @@ def _resolve_scenario_dir(raw_path: str | None) -> Path | None:
     if not scenario_dir.is_dir():
         raise ValueError(f"Scenario path is not a directory: {scenario_dir}")
     return scenario_dir
+
+
+def _is_burglary_scenario(raw_path: str | None) -> bool:
+    return raw_path is not None and Path(raw_path).name.casefold() == "burglary"
 
 
 def _scenario_file(scenario_dir: Path | None, filename: str) -> Path | None:
@@ -490,8 +476,6 @@ def _configure_quick_start(args: argparse.Namespace) -> Path | None:
 
     args.scenario = str(scenario_dir)
     args.video_path = str(selected_video)
-    args.explain_lime = True
-    args.lime_num_samples = 30
     return selected_video
 
 
@@ -525,11 +509,4 @@ def _positive_int(raw_value: str) -> int:
     value = int(raw_value)
     if value < 1:
         raise argparse.ArgumentTypeError("value must be at least 1")
-    return value
-
-
-def _positive_float(raw_value: str) -> float:
-    value = float(raw_value)
-    if value <= 0:
-        raise argparse.ArgumentTypeError("value must be greater than 0")
     return value

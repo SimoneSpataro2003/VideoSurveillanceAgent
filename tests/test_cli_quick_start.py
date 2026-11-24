@@ -10,7 +10,9 @@ from agent.runtime.cli import (
     _choose_scenario,
     _choose_scenario_video,
     _configure_quick_start,
+    _is_burglary_scenario,
     build_parser,
+    resolve_runtime_paths,
 )
 
 
@@ -34,8 +36,6 @@ def test_quick_start_uses_selected_scenario_and_video(
     assert result == selected_video
     assert args.scenario == str(scenario_dir)
     assert args.video_path == str(selected_video)
-    assert args.explain_lime is True
-    assert args.lime_num_samples == 30
 
 
 def test_default_gemini_model_uses_current_flash_model() -> None:
@@ -43,6 +43,28 @@ def test_default_gemini_model_uses_current_flash_model() -> None:
 
     assert args.vlm_model == "gemini-3.5-flash-lite"
     assert args.frame_skip == 1
+
+
+def test_cli_no_longer_exposes_anomaly_image_options() -> None:
+    parser = build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--explain-lime"])
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("docs/examples/burglary", True),
+        ("docs/examples/Burglary", True),
+        ("docs/examples/robbery", False),
+        (None, False),
+    ],
+)
+def test_door_detection_is_enabled_only_for_burglary(
+    scenario: str | None,
+    expected: bool,
+) -> None:
+    assert _is_burglary_scenario(scenario) is expected
 
 
 def test_scenario_picker_lists_runnable_use_cases_and_uses_selection(
@@ -67,6 +89,42 @@ def test_scenario_picker_lists_runnable_use_cases_and_uses_selection(
         selected = _choose_scenario(tmp_path)
 
     assert selected == thief
+
+
+def test_selected_scenario_uses_its_own_rules_file(tmp_path: Path) -> None:
+    burglary = tmp_path / "burglary"
+    wrong_way = tmp_path / "wrong_way"
+    burglary.mkdir()
+    wrong_way.mkdir()
+    burglary_video = burglary / "burglary.mp4"
+    burglary_video.touch()
+    (wrong_way / "wrong_way.mp4").touch()
+    burglary_rules = burglary / "rules.lp"
+    burglary_rules.write_text("burglary_rule.", encoding="utf-8")
+    (wrong_way / "rules.lp").write_text("wrong_way_rule.", encoding="utf-8")
+
+    args = build_parser().parse_args(["--scenario", str(burglary)])
+    paths = resolve_runtime_paths(args)
+
+    assert paths.video_path == burglary_video
+    assert paths.rules_path == burglary_rules
+
+
+def test_selected_scenario_does_not_fall_back_to_another_scenarios_rules(
+    tmp_path: Path,
+) -> None:
+    burglary = tmp_path / "burglary"
+    wrong_way = tmp_path / "wrong_way"
+    burglary.mkdir()
+    wrong_way.mkdir()
+    (burglary / "burglary.mp4").touch()
+    (wrong_way / "wrong_way.mp4").touch()
+    (wrong_way / "rules.lp").touch()
+
+    args = build_parser().parse_args(["--scenario", str(burglary)])
+
+    with pytest.raises(FileNotFoundError, match="burglary.*rules.lp"):
+        resolve_runtime_paths(args)
 
 
 def test_scenario_picker_can_be_cancelled(tmp_path: Path) -> None:

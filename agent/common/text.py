@@ -15,3 +15,11 @@ def sanitize_atom(value: object) -> str:
     if text[0].isdigit():
         return f"v_{text}"
     return text
+
+
+def sanitize_filename_component(value: str) -> str:
+    safe_value = "".join(
+        character if character.isalnum() or character in "._-" else "_"
+        for character in value
+    )
+    return safe_value.strip("._") or "event"

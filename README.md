@@ -16,25 +16,32 @@ uv run python agent.py
 
 Quick start first asks which use case under `docs/examples` to run, then which
 MP4 video in that use case to analyze. A use case is a folder containing a
-`rules.lp` file and at least one MP4 video (for example, `thief`). It enables
-LIME explanations for confirmed anomalies using 30 samples; candidate
-anomalies are explained automatically. Enter the menu number at each prompt,
-or `q` to exit.
+`rules.lp` file and at least one MP4 video. Door detection and the optional
+Gemini door fallback are enabled only for the `burglary` scenario; other
+scenarios run without requiring an entrance area.
+Enter the menu number at each prompt, or `q` to exit.
 
 Advanced options remain available, for example `--frame-skip 3` to reduce YOLO
-inference frequency, `--lime-num-samples 50` to adjust explanation detail, or
-`--video-path path/to/video.mp4` to select a video without the prompt. Run
+inference frequency, or `--video-path path/to/video.mp4` to select a video
+without the prompt. Run
 `uv run python agent.py --help` to see all options.
 
-Each run writes `outputs/perception_debug.mp4` with tracking boxes, the
-entrance area, and the perception facts sent to the reasoner. The video includes
-every source frame; when frame skipping is enabled, it marks frames where
-detections and facts are reused instead of recomputed.
+The only anomaly-analysis visual output is the annotated video at
+`outputs/video/<video-name>.mp4`. It contains tracking boxes and the entrance
+area, and includes every source frame; when frame skipping is enabled, it marks
+frames where detections and facts are reused instead of recomputed. No anomaly
+snapshot images are generated.
 
-YOLO inference runs on every frame by default. LIME saves one explanation per
-anomaly episode; by
-default, another is saved after 5 seconds without anomalies. Results are stored
-under `outputs/explanations/`.
+YOLO inference runs on every frame by default.
+The perception pipeline removes dark letterbox borders before inference and
+selects an input size of 640, 960, or 1280 pixels based on the remaining frame
+resolution. Class-specific confidence thresholds also vary by input size;
+standard-object thresholds are 0.06, 0.07, and 0.08; specific firearm
+thresholds are 0.003, 0.02, and 0.02, while generic firearm labels use 0.05,
+0.08, and 0.08. Inference uses a stricter overlap threshold to reduce duplicate
+person boxes. Raw suspicious-tool detections are retained when the tracker has
+not yet confirmed a new track, subject to the same class-specific thresholds.
+Bounding boxes are mapped back to the original video dimensions.
 
 If YOLO-World cannot detect a door in the first analyzed frame, the agent can
 ask Gemini to locate it as a one-time fallback. Set `GOOGLE_API_KEY` or

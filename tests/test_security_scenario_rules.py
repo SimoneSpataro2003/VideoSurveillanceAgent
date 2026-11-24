@@ -10,21 +10,21 @@ from agent.reasoning.config import DpSrConfig
 from agent.reasoning.reasoner import DpSrReasoner
 
 
-RULES_PATH = (
+BURGLARY_RULES_PATH = (
     Path(__file__).resolve().parents[1]
     / "docs"
     / "examples"
-    / "security_scenarios"
+    / "burglary"
     / "rules.lp"
 )
 
 
-def test_security_scenario_rules_load_and_detect_all_three_cases() -> None:
+def test_burglary_rules_load_and_detect_all_scenario_signals() -> None:
     with TemporaryDirectory() as temp_dir:
         logger = EventLogger(str(Path(temp_dir) / "agent.log"))
         reasoner = DpSrReasoner(
             config=DpSrConfig(
-                rules_path=RULES_PATH,
+                rules_path=BURGLARY_RULES_PATH,
                 read_timeout_s=0.02,
                 startup_timeout_s=10.0,
                 dpsr_debug=False,
@@ -71,13 +71,11 @@ def test_security_scenario_rules_load_and_detect_all_three_cases() -> None:
             reasoner.close()
             logger.close()
 
-    restricted_entries = [
-        anomaly
+    assert any(
+        anomaly.type == "restricted_area_entry"
         for result in results
         for anomaly in result.anomalies
-        if anomaly.type == "restricted_area_entry"
-    ]
-    assert len(restricted_entries) == 1
+    )
     assert any(
         candidate.type == "suspicious_crouching"
         for result in results

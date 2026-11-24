@@ -432,6 +432,10 @@ class EventLogger:
         with self._lock:
             self._ensure_open()
 
+            if console and _stream_is_terminal(self._console_stream):
+                self._console_stream.write("\r\033[2K")
+                self._console_stream.flush()
+
             self._logger.log(
                 level,
                 line,
