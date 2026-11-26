@@ -18,8 +18,11 @@ BURGLARY_RULES_PATH = (
     / "rules.lp"
 )
 
-DOOR = ("area(door_roi,entrance_zone)",)
-PERSON_AT_DOOR = ("object(1,person,10,10)", "in_area(door_roi,1)")
+DOOR = ("area(door_roi,entrance_zone)", "door_bbox(door_roi,0,0,20000,20000)")
+PERSON_AT_DOOR = (
+    "object(1,person,10,10)",
+    "person_bbox(1,10000,10000,30000,30000)",
+)
 
 
 def run_burglary(frames: list[tuple[str, ...]], pause_s: float = 0.0):
@@ -92,6 +95,23 @@ def test_tool_must_be_in_both_the_person_box_and_the_door_box() -> None:
     results = run_burglary([not_in_door, not_on_person])
 
     assert not anomalies(results, "break_in_attempt")
+
+
+def test_person_at_door_is_derived_from_positive_bbox_overlap_in_rules() -> None:
+    touching_door = DOOR + (
+        "object(1,person,25,10)",
+        "person_bbox(1,20000,5000,30000,15000)",
+        "in_area(door_roi,1)",
+        "has_posture(1,unknown)",
+    )
+    overlapping_door = DOOR + (
+        "object(1,person,24,10)",
+        "person_bbox(1,19500,5250,29500,15500)",
+        "has_posture(1,unknown)",
+    )
+
+    assert not candidates(run_burglary([touching_door]), "unknown_posture")
+    assert candidates(run_burglary([overlapping_door]), "unknown_posture")
 
 
 def test_suspicious_posture_at_door_identifies_the_thief_immediately() -> None:

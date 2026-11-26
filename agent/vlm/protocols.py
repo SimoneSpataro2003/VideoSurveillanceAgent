@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from typing import Protocol
 
-import numpy as np
-
 from ..model.types import CandidateAnomaly, VLMResult
 from .models import ExtractedClip
 

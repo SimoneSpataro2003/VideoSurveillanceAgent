@@ -69,12 +69,13 @@ class FakeLogger:
     def __init__(self) -> None:
         self.anomalies: list[str] = []
         self.potential_anomalies: list[str] = []
+        self.perception_messages: list[tuple[str, bool, bool]] = []
 
     def info(self, *_args, **_kwargs) -> None:
         pass
 
-    def perception(self, *_args, **_kwargs) -> None:
-        pass
+    def perception(self, message: str, *, console: bool, persist: bool) -> None:
+        self.perception_messages.append((message, console, persist))
 
     def potential_anomaly(self, message: str, **_kwargs) -> None:
         self.potential_anomalies.append(message)
@@ -87,6 +88,7 @@ def build_agent(
     *,
     frames: list[PerceptionFrame],
     results: list[ReasoningResult],
+    log_facts: bool = False,
 ) -> tuple[Agent, FakePerception, FakeLogger]:
     perception = FakePerception(frames)
     logger = FakeLogger()
@@ -95,8 +97,30 @@ def build_agent(
         reasoner=FakeReasoner(results),
         visual_language_model=FakeVlm(),
         logger=logger,
+        log_facts=log_facts,
     )
     return agent, perception, logger
+
+
+def test_enabled_fact_logging_preserves_frame_summary() -> None:
+    agent, _, logger = build_agent(
+        frames=[
+            PerceptionFrame(
+                4,
+                ("object(7,person,100,200)", "area(door,entrance_zone)"),
+            )
+        ],
+        results=[ReasoningResult((), ())],
+        log_facts=True,
+    )
+
+    agent.run()
+
+    expected_message = (
+        "frame_id=4 facts_count=2 "
+        "facts=object(7,person,100,200); area(door,entrance_zone)"
+    )
+    assert logger.perception_messages == [(expected_message, False, True)]
 
 
 def test_confirmed_and_potential_anomalies_do_not_save_images() -> None:

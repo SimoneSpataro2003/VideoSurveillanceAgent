@@ -32,6 +32,19 @@ The coordinate system follows the standard image convention:
 - X increases from left to right
 - Y increases from top to bottom
 
+### `person_bbox(PersonID, X1, Y1, X2, Y2)`
+
+Represents the bounding box of a detected person in image coordinates.
+Coordinates are integer thousandths of a pixel so the reasoning engine can
+compare box edges without rounding fractional detector coordinates to pixels.
+
+### `door_bbox(AreaID, X1, Y1, X2, Y2)`
+
+Represents the axis-aligned bounding box of an entrance area in image
+coordinates, also encoded as integer thousandths of a pixel. Scenario rules
+can use these coordinates with `person_bbox/5` to derive whether a person
+overlaps the entrance.
+
 Perception maps detector tracking IDs to compact IDs and uses spatial continuity
 when the detector changes an ID for the same object. IDs start at `1` for each
 video and are not the detector's raw tracking IDs.

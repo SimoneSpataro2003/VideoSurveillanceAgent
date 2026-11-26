@@ -6,9 +6,12 @@ from pathlib import Path
 
 from ..common.text import sanitize_atom
 
-_CLASS_FACT = re.compile(r"^\s*([a-z_]+_class)\(\s*([a-z0-9_]+)\s*\)\s*\.")
+_CLASS_FACT = re.compile(
+    r"^\s*([a-z_]+_class)\(\s*([a-z0-9_]+)\s*\)\s*\."
+)
 _PROMPT_FACT = re.compile(
-    r'^\s*face_covering_person_prompt\(\s*"([^"]+)"\s*,\s*([a-z0-9_]+)\s*\)\s*\.'
+    r'^\s*face_covering_person_prompt\('
+    r'\s*"([^"]+)"\s*,\s*([a-z0-9_]+)\s*\)\s*\.'
 )
 
 

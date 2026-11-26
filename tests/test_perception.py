@@ -950,6 +950,8 @@ class TestPerceptionPipeline:
             frame = perception.next_frame()
 
         assert "in_area(door_roi,1)" in frame.facts
+        assert "person_bbox(1,100000,100000,200000,300000)" in frame.facts
+        assert "door_bbox(door_roi,0,0,150000,500000)" in frame.facts
         assert not any(f.startswith("in_area(door_roi,2") for f in frame.facts)
 
     def test_suspicious_tool_overlapping_the_door_gets_in_area_fact(self):

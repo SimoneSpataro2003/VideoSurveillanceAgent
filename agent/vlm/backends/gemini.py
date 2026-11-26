@@ -16,7 +16,6 @@ except ImportError:  # pragma: no cover - exercised only when dependency is miss
     genai_types = None
 
 import cv2
-import numpy as np
 
 from ...model.types import CandidateAnomaly, VLMResult
 from ..config import SUPPORTED_VLM_INPUT_MODES

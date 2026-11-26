@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Callable
-import json
 from pathlib import Path
 import shutil
 import sys
@@ -189,9 +189,19 @@ class Perception:
                 area_type = sanitize_atom(entry.get("type", "generic"))
                 raw_polygon = entry.get("polygon")
                 if isinstance(raw_polygon, list) and len(raw_polygon) >= 3:
-                    points = [(float(p[0]), float(p[1])) for p in raw_polygon if len(p) == 2]
+                    points = [
+                        (float(point[0]), float(point[1]))
+                        for point in raw_polygon
+                        if len(point) == 2
+                    ]
                     if len(points) >= 3:
-                        areas.append(Area(area_id=area_id, area_type=area_type, polygon=Polygon(points)))
+                        areas.append(
+                            Area(
+                                area_id=area_id,
+                                area_type=area_type,
+                                polygon=Polygon(points),
+                            )
+                        )
             return areas
         except Exception:
             return []
@@ -234,9 +244,7 @@ class Perception:
             detection_min_confidence,
             firearm_min_confidence,
             generic_firearm_min_confidence,
-        ) = (
-            self._confidence_thresholds_for_size(inference_size)
-        )
+        ) = self._confidence_thresholds_for_size(inference_size)
         result = self._model.track(
             inference_frame,
             conf=min(firearm_min_confidence, generic_firearm_min_confidence),
@@ -250,8 +258,6 @@ class Perception:
 
         boxes = result.boxes
         detected_by_class: dict[str, list[int]] = defaultdict(list)
-        xyxy_list: list[list[float]] = []
-        cls_list: list[float] = []
         raw_confidences = (
             boxes.conf.cpu().tolist()
             if boxes is not None and boxes.conf is not None
@@ -309,10 +315,6 @@ class Perception:
             cls_list = [cls_list[i] for i in kept_duplicates]
             confidences = [confidences[i] for i in kept_duplicates]
             raw_entity_ids = [raw_entity_ids[i] for i in kept_duplicates]
-        track_ids = [
-            raw_id if raw_id is not None else fallback_id
-            for fallback_id, raw_id in enumerate(raw_entity_ids, start=1)
-        ]
         matched_entity_ids: set[int] = set()
         # Larger person boxes claim their IDs first so partial fragments cannot steal them.
         assignment_order = sorted(
@@ -423,6 +425,13 @@ class Perception:
                 self._logged_dynamic_area_mode = True
 
         facts = [f"area({area.area_id},{area.area_type})" for area in active_areas]
+        for area in active_areas:
+            if area.area_type == "entrance_zone":
+                x1, y1, x2, y2 = area.polygon.bounds
+                facts.append(
+                    f"door_bbox({area.area_id},{round(x1 * 1000)},{round(y1 * 1000)},"
+                    f"{round(x2 * 1000)},{round(y2 * 1000)})"
+                )
 
         # Cache locale per YOLO-Pose (eseguito solo se necessario per questo frame)
         pose_results = None
@@ -456,6 +465,10 @@ class Perception:
                     detected_by_class[class_name].append(object_id)
                     person_boxes.append((object_id, [x1, y1, x2, y2]))
                     facts.append(f"object({object_id},person,{centroid_x},{centroid_y})")
+                    facts.append(
+                        f"person_bbox({object_id},{round(x1 * 1000)},{round(y1 * 1000)},"
+                        f"{round(x2 * 1000)},{round(y2 * 1000)})"
+                    )
 
                     is_in_door_roi = False
                     for area in active_areas:
@@ -588,6 +601,11 @@ class Perception:
                     centroid_y = int(round((source_box[1] + source_box[3]) / 2.0))
                     facts.append(
                         f"object({person_id},person,{centroid_x},{centroid_y})"
+                    )
+                    x1, y1, x2, y2 = source_box
+                    facts.append(
+                        f"person_bbox({person_id},{round(x1 * 1000)},{round(y1 * 1000)},"
+                        f"{round(x2 * 1000)},{round(y2 * 1000)})"
                     )
                     detected_by_class["person"].append(person_id)
                     xyxy_list.append(source_box)

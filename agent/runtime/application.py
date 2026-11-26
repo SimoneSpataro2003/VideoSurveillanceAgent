@@ -11,6 +11,7 @@ from ..logging.events import (
 from ..model.types import ReasoningResult
 
 if TYPE_CHECKING:
+    from ..model.types import PerceptionFrame
     from ..reasoning.reasoner import DpSrReasoner
     from ..vision.perception import Perception
     from ..vlm import VisualReasoner
@@ -48,16 +49,7 @@ class Agent:
                     break
 
                 if self._log_facts_enabled:
-                    serialized_facts = "; ".join(frame.facts)
-                    self._logger.perception(
-                        (
-                            f"frame_id={frame.frame_id} "
-                            f"facts_count={len(frame.facts)} "
-                            f"facts={serialized_facts}"
-                        ),
-                        console=False,
-                        persist=True,
-                    )
+                    self._log_frame_facts(frame)
 
                 for result in self.reasoner.reason(frame):
                     self._handle_reasoning_result(result)
@@ -80,6 +72,18 @@ class Agent:
             self.perception.close()
             self.reasoner.close()
             self.visual_language_model.close()
+
+    def _log_frame_facts(self, frame: PerceptionFrame) -> None:
+        serialized_facts = "; ".join(frame.facts)
+        self._logger.perception(
+            (
+                f"frame_id={frame.frame_id} "
+                f"facts_count={len(frame.facts)} "
+                f"facts={serialized_facts}"
+            ),
+            console=False,
+            persist=True,
+        )
 
     def _handle_reasoning_result(
         self,

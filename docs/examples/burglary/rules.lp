@@ -52,8 +52,8 @@ suspicious_posture_class(crouched).
 
 % --- Evidence ----------------------------------------------
 
-% A person whose bounding box overlaps, even slightly, the door bounding box.
-#temp person_at_door(P) :- object(P, person, _, _), in_area(A, P), area(A, entrance_zone).
+% Positive-area overlap between the person's and entrance's bounding boxes.
+#temp person_at_door(P) :- object(P, person, _, _), person_bbox(P, PX1, PY1, PX2, PY2), door_bbox(A, DX1, DY1, DX2, DY2), PX1 < DX2, DX1 < PX2, PY1 < DY2, DY1 < PY2.
 
 #temp suspicious_tool(T) :- threat_object(T), object(T, Class, _, _), suspicious_tool_class(Class).
 
