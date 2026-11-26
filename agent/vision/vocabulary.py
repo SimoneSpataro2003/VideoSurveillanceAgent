@@ -13,6 +13,9 @@ _PROMPT_FACT = re.compile(
     r'^\s*face_covering_person_prompt\('
     r'\s*"([^"]+)"\s*,\s*([a-z0-9_]+)\s*\)\s*\.'
 )
+_FIREARM_CONFIDENCE_FACT = re.compile(
+    r"^\s*firearm_min_confidence_percent\(\s*(\d+)\s*\)\s*\."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +27,7 @@ class ScenarioVocabulary:
       suspicious_tool_class(Class).    object reported as a suspicious tool
       firearm_class(Class).            suspicious tool treated as a firearm
       specific_firearm_class(Class).   firearm detected with a stricter model score
+      firearm_min_confidence_percent(N). minimum firearm confidence from 0 to 100
       face_covering_class(Class).      object worn on the face
       door_class(Class).               object used to locate the door area
       suspicious_posture_class(Posture).
@@ -39,6 +43,7 @@ class ScenarioVocabulary:
     suspicious_tools: frozenset[str] = frozenset()
     firearms: frozenset[str] = frozenset()
     specific_firearms: frozenset[str] = frozenset()
+    firearm_min_confidence: float | None = None
     face_coverings: frozenset[str] = frozenset()
     doors: frozenset[str] = frozenset()
     suspicious_postures: frozenset[str] = frozenset()
@@ -52,8 +57,18 @@ class ScenarioVocabulary:
     def from_rules_text(cls, text: str) -> ScenarioVocabulary:
         classes: dict[str, set[str]] = {}
         prompts: list[tuple[str, str]] = []
+        firearm_min_confidence = None
         for raw_line in text.splitlines():
             line = raw_line.split("%", 1)[0]
+            confidence_match = _FIREARM_CONFIDENCE_FACT.match(line)
+            if confidence_match:
+                confidence_percent = int(confidence_match.group(1))
+                if not 0 <= confidence_percent <= 100:
+                    raise ValueError(
+                        "firearm_min_confidence_percent must be between 0 and 100"
+                    )
+                firearm_min_confidence = confidence_percent / 100
+                continue
             prompt_match = _PROMPT_FACT.match(line)
             if prompt_match:
                 prompts.append((prompt_match.group(1), prompt_match.group(2)))
@@ -73,6 +88,7 @@ class ScenarioVocabulary:
             ),
             firearms=frozenset(firearms),
             specific_firearms=frozenset(specific),
+            firearm_min_confidence=firearm_min_confidence,
             face_coverings=frozenset(classes.get("face_covering_class", set())),
             doors=frozenset(classes.get("door_class", set())),
             suspicious_postures=frozenset(

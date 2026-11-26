@@ -19,7 +19,10 @@ ROBBERY_RULES_PATH = (
 )
 
 
-def test_robbery_rules_require_person_for_potential_face_coverings() -> None:
+def run_robbery(
+    frames: list[tuple[str, ...]],
+    pause_s: float = 0.1,
+):
     with TemporaryDirectory() as temp_dir:
         logger = EventLogger(str(Path(temp_dir) / "agent.log"))
         reasoner = DpSrReasoner(
@@ -31,56 +34,151 @@ def test_robbery_rules_require_person_for_potential_face_coverings() -> None:
             ),
             logger=logger,
         )
+        results = []
         try:
             reasoner.connect()
-            results = reasoner.reason(
-                PerceptionFrame(
-                    0,
-                    (
-                        "threat_object(1)",
-                        "object(1,crowbar,100,200)",
-                        "object(2,person,150,200)",
-                        "wearing_face_covering(2,mask)",
-                        "object(8,person,350,200)",
-                        "wearing_face_covering(8,face_covering)",
-                        "object(3,motorcycle_helmet,180,210)",
-                        "object(4,hood,200,220)",
-                        "threat_object(7)",
-                        "object(7,handgun,240,230)",
-                        "person_tool_overlap(2,7)",
-                        "threat_object(9)",
-                        "object(9,duffel_bag,400,250)",
-                    ),
+            for frame_id, facts in enumerate(frames):
+                results.extend(
+                    reasoner.reason(PerceptionFrame(frame_id, facts))
                 )
-            )
-            time.sleep(0.15)
-            results.extend(reasoner.drain(max_idle_wait_s=1.0))
+                if pause_s:
+                    time.sleep(pause_s)
+            results.extend(reasoner.drain(max_idle_wait_s=2.0))
         finally:
             reasoner.close()
             logger.close()
+    return results
 
-    anomalies = [
+
+def anomalies(results):
+    return [
         anomaly
         for result in results
         for anomaly in result.anomalies
     ]
-    assert {
-        (anomaly.id, anomaly.type)
-        for anomaly in anomalies
-    } == {
-        ("1", "suspicious_tool"),
-        ("7", "suspicious_tool"),
-        ("9", "suspicious_tool"),
-    }
-    candidates = [
+
+
+def candidates(results):
+    return [
         candidate
         for result in results
         for candidate in result.candidate_anomalies
     ]
+
+
+def anomaly_frames(results, object_id: str) -> set[int]:
+    return {
+        frame_id
+        for anomaly in anomalies(results)
+        if anomaly.id == object_id and anomaly.type == "thief"
+        for frame_id in range(anomaly.start_frame_id, anomaly.end_frame_id + 1)
+    }
+
+
+def test_face_covering_and_overlapping_suspicious_object_identify_persistent_thief() -> None:
+    covered_person_with_crowbar = (
+        "object(1,person,100,100)",
+        "wearing_face_covering(1,mask)",
+        "threat_object(2)",
+        "object(2,crowbar,120,120)",
+        "person_tool_overlap(1,2)",
+    )
+    person_without_suspicious_object = ("object(1,person,100,100)",)
+
+    results = run_robbery(
+        [
+            covered_person_with_crowbar,
+            person_without_suspicious_object,
+            person_without_suspicious_object,
+        ]
+    )
+
+    assert anomaly_frames(results, "1") >= {0, 1, 2}
     assert {
         (candidate.id, candidate.type)
-        for candidate in candidates
-    } == {
-        ("2", "suspicious_face_covering"),
-        ("8", "suspicious_face_covering"),
-    }
+        for candidate in candidates(results)
+    } == {("1", "suspicious_face_covering")}
+
+
+def test_uncovered_person_with_overlapping_weapon_is_identified_as_thief() -> None:
+    weapons = (
+        "knife",
+        "baseball_bat",
+        "crowbar",
+        "axe",
+        "machete",
+        "sword",
+        "handgun",
+    )
+    facts: list[str] = []
+    expected_ids = set()
+    for index, weapon in enumerate(weapons, start=1):
+        weapon_id = index + 100
+        expected_ids.add(str(index))
+        facts.extend(
+            (
+                f"object({index},person,100,100)",
+                f"threat_object({weapon_id})",
+                f"object({weapon_id},{weapon},100,100)",
+                f"person_tool_overlap({index},{weapon_id})",
+            )
+        )
+
+    results = run_robbery([tuple(facts)])
+
+    assert {
+        anomaly.id
+        for anomaly in anomalies(results)
+        if anomaly.type == "thief"
+    } == expected_ids
+    assert not candidates(results)
+
+
+def test_face_covering_without_suspicious_object_is_only_a_candidate() -> None:
+    results = run_robbery(
+        [
+            (
+                "object(1,person,100,100)",
+                "wearing_face_covering(1,balaclava)",
+            )
+        ]
+    )
+
+    assert not anomalies(results)
+    assert {
+        (candidate.id, candidate.type)
+        for candidate in candidates(results)
+    } == {("1", "suspicious_face_covering")}
+
+
+def test_uncovered_person_with_bag_or_non_overlapping_weapon_is_not_identified() -> None:
+    results = run_robbery(
+        [
+            (
+                "object(1,person,100,100)",
+                "threat_object(2)",
+                "object(2,backpack,100,100)",
+                "person_tool_overlap(1,2)",
+                "object(3,person,300,100)",
+                "threat_object(4)",
+                "object(4,knife,100,100)",
+            )
+        ]
+    )
+
+    assert not anomalies(results)
+    assert not candidates(results)
+
+
+def test_bags_no_longer_count_as_suspicious_objects() -> None:
+    covered_person_with_bag = (
+        "object(1,person,100,100)",
+        "wearing_face_covering(1,mask)",
+        "threat_object(2)",
+        "object(2,duffel_bag,120,120)",
+        "person_tool_overlap(1,2)",
+    )
+
+    results = run_robbery([covered_person_with_bag])
+
+    assert not anomalies(results)

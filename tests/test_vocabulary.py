@@ -44,7 +44,17 @@ def test_burglary_declares_doors_but_no_bags_and_robbery_has_no_doors() -> None:
     assert {"mask", "face_mask", "balaclava", "ski_mask"} <= burglary.face_coverings
     assert burglary.face_covering_for_person_prompt("person_wearing_a_mask") == "mask"
     assert not robbery.doors
-    assert "backpack" in robbery.suspicious_tools
+    assert burglary.firearm_min_confidence is None
+    assert robbery.firearm_min_confidence == 0.02
+    assert robbery.face_covering_for_person_prompt("person_with_face_covered") is None
+    assert (
+        robbery.face_covering_for_person_prompt("person_wearing_a_face_covering")
+        == "face_covering"
+    )
+    assert not any("bag" in name for name in robbery.suspicious_tools)
+    assert {"knife", "baseball_bat", "crowbar", "axe", "machete", "sword"} <= (
+        robbery.suspicious_tools
+    )
 
 
 @pytest.mark.parametrize("scenario", ["burglary", "robbery"])

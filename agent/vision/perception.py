@@ -769,10 +769,13 @@ class Perception:
         vocabulary = self._vocabulary
         if normalized_class == "person":
             return max(self._PERSON_MIN_CONFIDENCE, detection_min_confidence)
+        minimum_firearm_confidence = vocabulary.firearm_min_confidence
+        if minimum_firearm_confidence is None:
+            minimum_firearm_confidence = self._FIREARM_MIN_CONFIDENCE
         if normalized_class in vocabulary.specific_firearms:
-            return max(self._FIREARM_MIN_CONFIDENCE, firearm_min_confidence)
+            return max(minimum_firearm_confidence, firearm_min_confidence)
         if normalized_class in vocabulary.firearms:
-            return max(self._FIREARM_MIN_CONFIDENCE, generic_firearm_min_confidence)
+            return max(minimum_firearm_confidence, generic_firearm_min_confidence)
         if normalized_class in vocabulary.non_firearm_tools:
             return max(self._TOOL_MIN_CONFIDENCE, detection_min_confidence)
         if (
@@ -875,6 +878,9 @@ class Perception:
         postures: dict[str, str],
     ) -> tuple[int, int, int]:
         """BGR color: orange for unknown posture at the door, yellow for a suspicious one."""
+        if not self._door_detection_enabled:
+            return (255, 180, 0)
+
         posture = postures.get(object_id)
         if object_id in in_area_ids:
             if posture == "unknown":
@@ -1258,12 +1264,12 @@ class Perception:
                 color = (0, 165, 255)
             elif class_name == "person":
                 color = self._person_color(object_key, in_area_ids, postures)
+            elif class_name in self._vocabulary.doors:
+                color = (0, 255, 0)
+            elif class_name in self._vocabulary.suspicious_tools:
+                color = (0, 255, 255)
             else:
-                color = (
-                    (0, 255, 0)
-                    if class_name in self._vocabulary.doors
-                    else (255, 255, 0)
-                )
+                color = (255, 255, 0)
 
             x1, y1, x2, y2 = (int(round(value)) for value in xyxy)
             cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
@@ -1297,11 +1303,14 @@ class Perception:
                     center = (int(x_value), int(y_value))
                 except ValueError:
                     continue
-                color = self._person_color(object_id, in_area_ids, postures)
                 if object_id in confirmed_ids:
                     color = (0, 0, 255)
                 elif object_id in potential_ids:
                     color = (0, 165, 255)
+                elif class_name in self._vocabulary.suspicious_tools:
+                    color = (0, 255, 255)
+                else:
+                    color = self._person_color(object_id, in_area_ids, postures)
                 cv2.circle(annotated, center, 6, color, -1)
                 cached_label = f"{class_name} id={object_id} cached"
                 if object_id in face_coverings:

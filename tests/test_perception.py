@@ -16,6 +16,9 @@ from agent.vision.perception import Perception
 from agent.vision.vocabulary import ScenarioVocabulary
 
 ROBBERY_RULES = Path(__file__).resolve().parents[1] / "docs/examples/robbery/rules.lp"
+BURGLARY_RULES = (
+    Path(__file__).resolve().parents[1] / "docs/examples/burglary/rules.lp"
+)
 TEST_VOCABULARY = ScenarioVocabulary.from_rules_text(
     ROBBERY_RULES.read_text(encoding="utf-8") + "\ndoor_class(door).\ndoor_class(doorway).\n"
 )
@@ -287,6 +290,10 @@ class TestPerceptionPipeline:
 
     def test_overlapping_same_frame_detections_share_entity_id(self):
         perception = make_perception(detections=[])
+        perception._vocabulary = ScenarioVocabulary.from_rules_text(
+            'face_covering_class(face_covering).\n'
+            'face_covering_person_prompt("person with face covered", face_covering).'
+        )
         matched_ids: set[int] = set()
 
         person_id = perception._normalize_entity_id(
@@ -493,6 +500,10 @@ class TestPerceptionPipeline:
         perception = make_perception(detections=[])
         perception._door_detection_enabled = False
         perception._manual_areas = []
+        perception._vocabulary = ScenarioVocabulary.from_rules_text(
+            'face_covering_class(face_covering).\n'
+            'face_covering_person_prompt("person with face covered", face_covering).'
+        )
         perception._class_names = {0: "person with face covered"}
         perception._raw_detection_candidates = [
             ([100, 50, 300, 400], 0, 0.68),
@@ -532,7 +543,12 @@ class TestPerceptionPipeline:
             detections=[
                 ([100, 100, 300, 400], 0.9, 1, 0),
                 ([320, 100, 420, 200], 0.31, 2, 1),
-                ([440, 100, 540, 200], 0.29, 3, 2),
+                (
+                    [440, 100, 540, 200],
+                    generic_firearm_confidence - 0.001,
+                    3,
+                    2,
+                ),
                 ([560, 100, 620, 200], detection_confidence - 0.001, 4, 3),
                 ([100, 300, 150, 360], 0.24, 5, 4),
             ],
@@ -572,7 +588,7 @@ class TestPerceptionPipeline:
                 ([100, 100, 300, 400], 0.9, 1, 0),
                 ([200, 200, 250, 240], 0.30, 2, 1),
                 ([320, 100, 370, 180], 0.35, 3, 2),
-                ([400, 100, 450, 180], 0.12, 4, 3),
+                ([400, 100, 450, 180], 0.019, 4, 3),
             ],
         )
         perception._door_detection_enabled = False
@@ -593,7 +609,43 @@ class TestPerceptionPipeline:
         assert "threat_object(2)" in frame.facts
         assert "threat_object(3)" in frame.facts
 
-    def test_duffel_bag_is_detected_as_a_suspicious_object(self):
+    def test_robbery_accepts_a_firearm_at_the_lower_confidence_threshold(self):
+        perception = make_perception(
+            detections=[
+                ([193, 107, 468, 528], 0.9, 1, 0),
+                ([390, 344, 466, 396], 0.0359, 2, 1),
+                ([472, 218, 510, 238], 0.0391, 3, 2),
+            ],
+            frame_size=(1280, 720),
+        )
+        perception._door_detection_enabled = False
+        perception._manual_areas = []
+        perception._class_names = {
+            0: "person",
+            1: "handgun",
+            2: "firearm",
+        }
+
+        with redirect_stdout(io.StringIO()):
+            frame = perception.next_frame()
+
+        assert "object(2,handgun,428,370)" in frame.facts
+        assert "threat_object(2)" in frame.facts
+        assert "person_tool_overlap(1,2)" in frame.facts
+        assert not any("firearm" in fact for fact in frame.facts)
+
+    def test_burglary_keeps_its_default_firearm_confidence_threshold(self):
+        perception = Perception.__new__(Perception)
+        perception._vocabulary = ScenarioVocabulary.from_rules_file(BURGLARY_RULES)
+
+        assert perception._confidence_threshold_for_class(
+            "pistol",
+            detection_min_confidence=0.06,
+            firearm_min_confidence=0.003,
+            generic_firearm_min_confidence=0.04,
+        ) == 0.30
+
+    def test_partial_suspicious_weapon_overlap_is_emitted(self):
         perception = make_perception(
             detections=[
                 ([100, 100, 300, 400], 0.9, 1, 0),
@@ -604,14 +656,14 @@ class TestPerceptionPipeline:
         perception._manual_areas = []
         perception._class_names = {
             0: "person",
-            1: "duffel bag",
+            1: "knife",
         }
 
         with redirect_stdout(io.StringIO()):
             frame = perception.next_frame()
 
         assert "threat_object(2)" in frame.facts
-        assert "object(2,duffel_bag,265,315)" in frame.facts
+        assert "object(2,knife,265,315)" in frame.facts
         assert "person_tool_overlap(1,2)" in frame.facts
 
     def test_debug_video_draws_each_detected_person_box(self, tmp_path):
@@ -682,10 +734,12 @@ class TestPerceptionPipeline:
                 ([100, 50, 300, 400], 0.9, 7, 0),
                 ([350, 50, 450, 400], 0.9, 9, 0),
                 ([500, 50, 620, 400], 0.9, 10, 0),
+                ([20, 10, 80, 40], 0.9, 11, 1),
             ],
         )
         perception._door_detection_enabled = False
         perception._manual_areas = []
+        perception._class_names = {0: "person", 1: "knife"}
         perception._debug_video_path = tmp_path / "colored_detections.mp4"
 
         _, _, _, draw_rectangle, _ = render_debug_video(
@@ -701,6 +755,7 @@ class TestPerceptionPipeline:
         assert colors_by_box[((100, 50), (300, 400))] == (0, 0, 255)
         assert colors_by_box[((350, 50), (450, 400))] == (0, 165, 255)
         assert colors_by_box[((500, 50), (620, 400))] == (255, 180, 0)
+        assert colors_by_box[((20, 10), (80, 40))] == (0, 255, 255)
 
     def test_no_debug_video_is_created_when_the_door_cannot_be_found(self, tmp_path):
         perception = make_perception(detections=[], frame_count=2)
