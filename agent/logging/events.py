@@ -74,7 +74,7 @@ _CONSOLE_THEME = Theme(
         _STYLE_VLM: "magenta",
         _STYLE_CANDIDATE: "yellow",
         _STYLE_NORMAL: "bold green",       # 3. Colore VERDE IN GRASSETTO
-        _STYLE_POTENTIAL: "bold yellow",   # Colore GIALLO IN GRASSETTO
+        _STYLE_POTENTIAL: "bold dark_orange",   # Colore ARANCIONE IN GRASSETTO
         _STYLE_ANOMALY: "bold red",        # Colore ROSSO IN GRASSETTO
         _STYLE_CANDIDATE_RESPONSE_CLEAR: "green",
         _STYLE_CANDIDATE_RESPONSE_ANOMALOUS: "bold red",
@@ -352,7 +352,7 @@ class EventLogger:
         console = Console(
             file=self._console_stream,
             force_terminal=console_is_terminal,
-            color_system="standard" if console_is_terminal else None,
+            color_system="256" if console_is_terminal else None,
             theme=_CONSOLE_THEME,
             soft_wrap=True,
         )
@@ -451,22 +451,18 @@ class EventLogger:
             raise RuntimeError("EventLogger is closed")
 
 
-def format_candidate_anomaly(candidate: CandidateAnomaly) -> str:
-    return _format_typed_object_event(
-        id=candidate.id,
-        event_type=candidate.type,
-        start_frame_id=candidate.start_frame_id,
-        end_frame_id=candidate.end_frame_id,
-    )
+def format_candidate_anomaly(candidate: CandidateAnomaly, fps: float) -> str:
+    return _format_event_start(candidate.id, candidate.type, candidate.start_frame_id, fps)
 
 
-def format_anomaly(anomaly: Anomaly) -> str:
-    return _format_typed_object_event(
-        id=anomaly.id,
-        event_type=anomaly.type,
-        start_frame_id=anomaly.start_frame_id,
-        end_frame_id=anomaly.end_frame_id,
-    )
+def format_anomaly(anomaly: Anomaly, fps: float) -> str:
+    return _format_event_start(anomaly.id, anomaly.type, anomaly.start_frame_id, fps)
+
+
+def _format_event_start(
+    entity_id: str, event_type: str, start_frame_id: int, fps: float
+) -> str:
+    return f"{event_type} (entity {entity_id}) starting at second {start_frame_id / fps:.1f}"
 
 
 def format_candidate_response(result: VLMResult) -> str:

@@ -10,7 +10,6 @@ from agent.runtime.cli import (
     _choose_scenario,
     _choose_scenario_video,
     _configure_quick_start,
-    _is_burglary_scenario,
     build_parser,
     resolve_runtime_paths,
 )
@@ -49,22 +48,6 @@ def test_cli_no_longer_exposes_anomaly_image_options() -> None:
     parser = build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args(["--explain-lime"])
-
-
-@pytest.mark.parametrize(
-    ("scenario", "expected"),
-    [
-        ("docs/examples/burglary", True),
-        ("docs/examples/Burglary", True),
-        ("docs/examples/robbery", False),
-        (None, False),
-    ],
-)
-def test_door_detection_is_enabled_only_for_burglary(
-    scenario: str | None,
-    expected: bool,
-) -> None:
-    assert _is_burglary_scenario(scenario) is expected
 
 
 def test_scenario_picker_lists_runnable_use_cases_and_uses_selection(
@@ -225,3 +208,17 @@ def test_quick_start_cancel_does_not_set_scenario_or_video(
 
     assert args.scenario is None
     assert not hasattr(args, "video_path") or args.video_path is None
+
+
+def test_per_video_areas_file_overrides_scenario_areas(tmp_path: Path) -> None:
+    scenario_dir = tmp_path / "burglary"
+    scenario_dir.mkdir()
+    (scenario_dir / "rules.lp").write_text("", encoding="utf-8")
+    (scenario_dir / "areas.json").write_text("{}", encoding="utf-8")
+    video = scenario_dir / "Burglary2.mp4"
+    video.write_bytes(b"")
+    video_areas = scenario_dir / "Burglary2.areas.json"
+    video_areas.write_text("{}", encoding="utf-8")
+    args = build_parser().parse_args(["--video", str(video), "--scenario", str(scenario_dir)])
+
+    assert resolve_runtime_paths(args).areas_path == video_areas

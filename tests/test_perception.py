@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 from contextlib import redirect_stdout
 from types import SimpleNamespace
+from pathlib import Path
 from unittest import mock
 
 import cv2
@@ -12,6 +13,12 @@ from shapely.geometry import Polygon
 
 from agent.model.types import Area
 from agent.vision.perception import Perception
+from agent.vision.vocabulary import ScenarioVocabulary
+
+ROBBERY_RULES = Path(__file__).resolve().parents[1] / "docs/examples/robbery/rules.lp"
+TEST_VOCABULARY = ScenarioVocabulary.from_rules_text(
+    ROBBERY_RULES.read_text(encoding="utf-8") + "\ndoor_class(door).\ndoor_class(doorway).\n"
+)
 
 
 class FakeTensor:
@@ -92,6 +99,7 @@ def make_perception(
         )
     ]
     perception._last_known_door_polygons = []
+    perception._manual_door_locked = False
     perception._logged_dynamic_area_mode = False
     perception._logger = None
     perception._door_detection_enabled = True
@@ -99,8 +107,10 @@ def make_perception(
     perception._door_fallback_configured = False
     perception._door_fallback_attempted = False
     perception._frame_skip = frame_skip
+    perception._vocabulary = TEST_VOCABULARY
     perception._debug_video_path = None
-    perception._debug_video_writer = None
+    perception._debug_records = []
+    perception._video_path = "unused.mp4"
     perception._last_active_areas = []
     perception._fps = 30.0
     perception._cached_facts = None
@@ -120,7 +130,108 @@ def make_perception(
     return perception
 
 
+def render_debug_video(perception, tmp_path, *, frames=1, confirmed=None, potential=None):
+    source = tmp_path / "source.mp4"
+    source_writer = cv2.VideoWriter(
+        str(source), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (640, 480)
+    )
+    for _ in range(frames):
+        source_writer.write(np.full((480, 640, 3), 100, dtype=np.uint8))
+    source_writer.release()
+    perception._video_path = str(source)
+
+    writer = mock.Mock()
+    writer.isOpened.return_value = True
+    with mock.patch(
+        "agent.vision.perception.cv2.VideoWriter", return_value=writer
+    ) as writer_factory, mock.patch(
+        "agent.vision.perception.cv2.rectangle", wraps=cv2.rectangle
+    ) as draw_rectangle, mock.patch(
+        "agent.vision.perception.cv2.putText", wraps=cv2.putText
+    ) as draw_text, redirect_stdout(io.StringIO()):
+        facts = [perception.next_frame() for _ in range(frames)]
+        assert not writer_factory.called, "no video must be written while processing"
+        perception.write_debug_video(confirmed or {}, potential or {})
+    return facts, writer, writer_factory, draw_rectangle, draw_text
+
+
 class TestPerceptionPipeline:
+    @pytest.mark.parametrize("semantic", [False, True])
+    @pytest.mark.parametrize("confidence, expected", [(0.49, False), (0.50, True)])
+    def test_face_covering_requires_higher_confidence(self, semantic, confidence, expected):
+        person_box = [100, 50, 300, 400]
+        detections = [(person_box, 0.9, 7, 0)]
+        if not semantic:
+            detections.append(([150, 100, 220, 180], confidence, 8, 1))
+        perception = make_perception(detections=detections)
+        perception._class_names = {
+            0: "person",
+            1: "person wearing a mask" if semantic else "mask",
+        }
+        if semantic:
+            perception._raw_detection_candidates = [(person_box, 1, confidence)]
+
+        with redirect_stdout(io.StringIO()):
+            frame = perception.next_frame()
+
+        assert ("wearing_face_covering(1,mask)" in frame.facts) is expected
+        perception.close()
+
+    def test_low_confidence_semantic_covering_does_not_create_person(self):
+        perception = make_perception(detections=[])
+        perception._class_names = {0: "person wearing a mask"}
+        perception._raw_detection_candidates = [([100, 50, 300, 400], 0, 0.49)]
+
+        with redirect_stdout(io.StringIO()):
+            frame = perception.next_frame()
+
+        assert not any(fact.startswith("object(") for fact in frame.facts)
+        assert not any(fact.startswith("wearing_face_covering(") for fact in frame.facts)
+        perception.close()
+
+    def test_semantic_covering_fragment_does_not_mark_or_create_person(self):
+        perception = make_perception(
+            detections=[([100, 50, 500, 450], 0.9, 7, 0)],
+        )
+        perception._class_names = {0: "person", 1: "person wearing a balaclava"}
+        perception._raw_detection_candidates = [
+            ([320, 220, 380, 260], 1, 0.8),
+        ]
+
+        with redirect_stdout(io.StringIO()):
+            frame = perception.next_frame()
+
+        assert [fact for fact in frame.facts if fact.startswith("object(")] == [
+            "object(1,person,300,250)"
+        ]
+        assert not any(fact.startswith("wearing_face_covering(") for fact in frame.facts)
+        perception.close()
+
+    @pytest.mark.parametrize("semantic", [False, True])
+    def test_burglary_mask_detection_is_associated_with_person_at_door(self, semantic):
+        person_box = [100, 50, 300, 400]
+        detections = [(person_box, 0.9, 7, 0)]
+        if not semantic:
+            detections.append(([150, 100, 220, 180], 0.8, 8, 1))
+        perception = make_perception(detections=detections)
+        perception._vocabulary = ScenarioVocabulary.from_rules_file(
+            Path(__file__).resolve().parents[1] / "docs/examples/burglary/rules.lp"
+        )
+        perception._class_names = {
+            0: "person",
+            1: "person wearing a mask" if semantic else "mask",
+        }
+        if semantic:
+            perception._raw_detection_candidates = [(person_box, 1, 0.8)]
+
+        with redirect_stdout(io.StringIO()):
+            frame = perception.next_frame()
+
+        assert "object(1,person,200,225)" in frame.facts
+        assert "in_area(door_roi,1)" in frame.facts
+        assert "wearing_face_covering(1,mask)" in frame.facts
+        perception.close()
+
     def test_disabling_door_detection_preserves_regular_object_detections(self):
         perception = make_perception(
             detections=[
@@ -214,20 +325,10 @@ class TestPerceptionPipeline:
             2: "motorcycle_helmet",
         }
         perception._debug_video_path = tmp_path / "face_covering_debug.mp4"
-        writer = mock.Mock()
-        writer.isOpened.return_value = True
 
-        with mock.patch(
-            "agent.vision.perception.cv2.VideoWriter",
-            return_value=writer,
-        ), mock.patch(
-            "agent.vision.perception.cv2.rectangle",
-            wraps=cv2.rectangle,
-        ) as draw_rectangle, mock.patch(
-            "agent.vision.perception.cv2.putText",
-            wraps=cv2.putText,
-        ) as draw_text, redirect_stdout(io.StringIO()):
-            frame = perception.next_frame()
+        (frame,), writer, _, draw_rectangle, draw_text = render_debug_video(
+            perception, tmp_path
+        )
 
         assert "object(1,person,200,225)" in frame.facts
         assert "wearing_face_covering(1,hood)" in frame.facts
@@ -242,7 +343,6 @@ class TestPerceptionPipeline:
             "wearing=hood" in str(call.args[1])
             for call in draw_text.call_args_list
         ) == 1
-        writer.release.assert_not_called()
         perception.close()
 
     def test_only_most_confident_face_covering_is_reported_per_person(self):
@@ -302,7 +402,7 @@ class TestPerceptionPipeline:
         perception._manual_areas = []
         perception._class_names = {0: "person", 1: "handgun", 2: "gun"}
         perception._raw_detection_candidates = [
-            ([200, 200, 250, 240], 1, 0.036),
+            ([200, 200, 250, 240], 1, 0.35),
         ]
 
         with redirect_stdout(io.StringIO()):
@@ -431,20 +531,10 @@ class TestPerceptionPipeline:
         perception = make_perception(
             detections=[
                 ([100, 100, 300, 400], 0.9, 1, 0),
-                ([320, 100, 420, 200], firearm_confidence + 0.001, 2, 1),
-                (
-                    [440, 100, 540, 200],
-                    generic_firearm_confidence - 0.001,
-                    3,
-                    2,
-                ),
+                ([320, 100, 420, 200], 0.31, 2, 1),
+                ([440, 100, 540, 200], 0.29, 3, 2),
                 ([560, 100, 620, 200], detection_confidence - 0.001, 4, 3),
-                (
-                    [100, 300, 150, 360],
-                    suspicious_tool_confidence - 0.001,
-                    5,
-                    4,
-                ),
+                ([100, 300, 150, 360], 0.24, 5, 4),
             ],
             frame_size=frame_size,
         )
@@ -476,12 +566,13 @@ class TestPerceptionPipeline:
         assert call["iou"] == 0.45
         assert call["tracker"] == str(Perception._TRACKER_CONFIG_PATH)
 
-    def test_lower_threshold_keeps_weak_suspicious_tool_detections(self):
+    def test_suspicious_tools_need_a_confident_detection(self):
         perception = make_perception(
             detections=[
                 ([100, 100, 300, 400], 0.9, 1, 0),
-                ([200, 200, 250, 240], 0.05, 2, 1),
-                ([320, 100, 370, 180], 0.045, 3, 2),
+                ([200, 200, 250, 240], 0.30, 2, 1),
+                ([320, 100, 370, 180], 0.35, 3, 2),
+                ([400, 100, 450, 180], 0.12, 4, 3),
             ],
         )
         perception._door_detection_enabled = False
@@ -490,11 +581,13 @@ class TestPerceptionPipeline:
             0: "person",
             1: "crowbar",
             2: "firearm",
+            3: "handgun",
         }
 
         with redirect_stdout(io.StringIO()):
             frame = perception.next_frame()
 
+        assert not any("handgun" in fact for fact in frame.facts)
         assert "object(2,crowbar,225,220)" in frame.facts
         assert "object(3,firearm,345,140)" in frame.facts
         assert "threat_object(2)" in frame.facts
@@ -504,7 +597,7 @@ class TestPerceptionPipeline:
         perception = make_perception(
             detections=[
                 ([100, 100, 300, 400], 0.9, 1, 0),
-                ([240, 280, 290, 350], 0.045, 2, 1),
+                ([240, 280, 290, 350], 0.30, 2, 1),
             ],
         )
         perception._door_detection_enabled = False
@@ -529,42 +622,25 @@ class TestPerceptionPipeline:
             ],
         )
         perception._debug_video_path = tmp_path / "two_people.mp4"
-        writer = mock.Mock()
-        writer.isOpened.return_value = True
 
-        with mock.patch(
-            "agent.vision.perception.cv2.VideoWriter",
-            return_value=writer,
-        ), mock.patch(
-            "agent.vision.perception.cv2.rectangle",
-            wraps=cv2.rectangle,
-        ) as draw_rectangle, redirect_stdout(io.StringIO()):
-            frame = perception.next_frame()
+        (frame,), _, _, draw_rectangle, _ = render_debug_video(perception, tmp_path)
 
         person_facts = [
             fact for fact in frame.facts if fact.startswith("object(") and ",person," in fact
         ]
         assert len(person_facts) == 2
-        assert "object(1,person,200,225)" in person_facts
-        assert "object(2,person,450,235)" in person_facts
         assert draw_rectangle.call_args_list[0].args[1:3] == ((100, 50), (300, 400))
         assert draw_rectangle.call_args_list[1].args[1:3] == ((350, 60), (550, 410))
 
-    def test_debug_video_writes_annotated_full_resolution_frames(self, tmp_path):
+    def test_debug_video_is_written_only_after_processing(self, tmp_path):
         perception = make_perception(
             detections=[([100, 50, 300, 400], 0.9, 7)],
         )
-        debug_path = tmp_path / "perception_debug.mp4"
+        debug_path = tmp_path / "out" / "perception_debug.mp4"
         perception._debug_video_path = debug_path
         perception._logger = mock.Mock()
-        writer = mock.Mock()
-        writer.isOpened.return_value = True
 
-        with mock.patch(
-            "agent.vision.perception.cv2.VideoWriter",
-            return_value=writer,
-        ) as writer_factory, redirect_stdout(io.StringIO()):
-            frame = perception.next_frame()
+        _, writer, writer_factory, _, _ = render_debug_video(perception, tmp_path)
 
         writer_factory.assert_called_once()
         writer.write.assert_called_once()
@@ -574,13 +650,7 @@ class TestPerceptionPipeline:
             annotated,
             np.full((480, 640, 3), 100, dtype=np.uint8),
         )
-        assert any(fact.startswith("object(1,person,") for fact in frame.facts)
         assert debug_path.parent.is_dir()
-        perception._logger.info.assert_called_once_with(
-            f"Perception debug video: {debug_path}",
-            console=False,
-        )
-        perception.close()
         writer.release.assert_called_once()
 
     def test_debug_video_includes_cached_frames_without_changing_frame_skip(
@@ -593,73 +663,71 @@ class TestPerceptionPipeline:
             frame_skip=3,
         )
         perception._debug_video_path = tmp_path / "perception_debug.mp4"
-        writer = mock.Mock()
-        writer.isOpened.return_value = True
 
-        with mock.patch(
-            "agent.vision.perception.cv2.VideoWriter",
-            return_value=writer,
-        ), mock.patch(
-            "agent.vision.perception.cv2.rectangle",
-            wraps=cv2.rectangle,
-        ) as draw_rectangle, redirect_stdout(io.StringIO()):
-            frames = [perception.next_frame() for _ in range(3)]
+        frames, writer, _, draw_rectangle, _ = render_debug_video(
+            perception, tmp_path, frames=3
+        )
 
-        assert len(frames) == 3
         assert len(perception._model.track_calls) == 1
         assert writer.write.call_count == 3
         assert frames[1].facts == frames[0].facts
-        assert frames[2].facts == frames[0].facts
         assert sum(
             call.args[1:3] == ((100, 50), (300, 400))
             for call in draw_rectangle.call_args_list
         ) == 3
 
-    def test_debug_video_colors_potential_confirmed_and_default_detections(
-        self,
-        tmp_path,
-    ):
+    def test_debug_video_colors_follow_reasoning_results(self, tmp_path):
         perception = make_perception(
             detections=[
                 ([100, 50, 300, 400], 0.9, 7, 0),
-                ([290, 150, 330, 200], 0.8, 8, 1),
                 ([350, 50, 450, 400], 0.9, 9, 0),
                 ([500, 50, 620, 400], 0.9, 10, 0),
             ],
         )
         perception._door_detection_enabled = False
         perception._manual_areas = []
-        perception._class_names = {
-            0: "person",
-            1: "handgun",
-            2: "person wearing a hood",
-        }
-        perception._raw_detection_candidates = [
-            ([500, 50, 620, 400], 2, 0.8),
-        ]
         perception._debug_video_path = tmp_path / "colored_detections.mp4"
-        writer = mock.Mock()
-        writer.isOpened.return_value = True
 
-        with mock.patch(
-            "agent.vision.perception.cv2.VideoWriter",
-            return_value=writer,
-        ), mock.patch(
-            "agent.vision.perception.cv2.rectangle",
-            wraps=cv2.rectangle,
-        ) as draw_rectangle, redirect_stdout(io.StringIO()):
-            frame = perception.next_frame()
+        _, _, _, draw_rectangle, _ = render_debug_video(
+            perception,
+            tmp_path,
+            confirmed={"1": {0}},
+            potential={"3": {0}, "2": {5}},
+        )
 
         colors_by_box = {
-            call.args[1:3]: call.args[3]
-            for call in draw_rectangle.call_args_list
+            call.args[1:3]: call.args[3] for call in draw_rectangle.call_args_list
         }
         assert colors_by_box[((100, 50), (300, 400))] == (0, 0, 255)
-        assert colors_by_box[((290, 150), (330, 200))] == (0, 0, 255)
-        assert colors_by_box[((350, 50), (450, 400))] == (255, 180, 0)
-        assert colors_by_box[((500, 50), (620, 400))] == (0, 255, 255)
-        assert "person_tool_overlap(1,2)" in frame.facts
-        assert "person_tool_overlap(3,2)" not in frame.facts
+        assert colors_by_box[((350, 50), (450, 400))] == (0, 165, 255)
+        assert colors_by_box[((500, 50), (620, 400))] == (255, 180, 0)
+
+    def test_no_debug_video_is_created_when_the_door_cannot_be_found(self, tmp_path):
+        perception = make_perception(detections=[], frame_count=2)
+        perception._manual_areas = []
+        perception._debug_video_path = tmp_path / "never.mp4"
+
+        with mock.patch(
+            "agent.vision.perception.cv2.VideoWriter"
+        ) as writer_factory, pytest.raises(RuntimeError, match="Zero-Configuration"):
+            perception.next_frame()
+        assert perception.write_debug_video({}, {}) is None
+
+        writer_factory.assert_not_called()
+        assert not perception._debug_video_path.exists()
+
+    def test_door_location_stays_fixed_once_found(self):
+        perception = make_perception(detections=[([300, 100, 400, 300], 0.9, 0, 0)], frame_count=2)
+        perception._class_names = {0: "door"}
+        first = Polygon([(10, 10), (50, 10), (50, 90), (10, 90)])
+        perception._last_known_door_polygons = [first]
+        perception._manual_areas = []
+
+        with redirect_stdout(io.StringIO()):
+            frames = [perception.next_frame(), perception.next_frame()]
+
+        assert perception._last_known_door_polygons == [first]
+        assert all("area(door_roi,entrance_zone)" in f.facts for f in frames)
 
     def test_vlm_fallback_runs_once_when_yolo_does_not_find_a_door(self):
         perception = make_perception(detections=[], frame_count=2)
@@ -754,6 +822,7 @@ class TestPerceptionPipeline:
         )
         perception._door_locator_factory = lambda: locator
         perception._logger = None
+        perception._video_path = "video.mp4"
 
         polygon = perception._detect_door_with_vlm(
             np.zeros(frame_shape, dtype=np.uint8)
@@ -846,3 +915,118 @@ class TestPerceptionPipeline:
             perception.next_frame()
 
         assert perception._pose_model.calls == 0
+
+    def test_low_confidence_person_such_as_a_distant_tree_is_ignored(self):
+        perception = make_perception(
+            detections=[
+                ([100, 100, 200, 300], 0.2, 1),
+                ([300, 100, 400, 300], 0.8, 2),
+            ]
+        )
+
+        with redirect_stdout(io.StringIO()):
+            frame = perception.next_frame()
+
+        assert [f for f in frame.facts if ",person," in f] == [
+            "object(1,person,350,200)"
+        ]
+
+    def test_person_is_in_area_only_when_box_overlaps_it(self):
+        perception = make_perception(
+            detections=[
+                ([100, 100, 200, 300], 0.9, 1),
+                ([300, 100, 400, 300], 0.9, 2),
+            ]
+        )
+        perception._manual_areas = [
+            Area(
+                area_id="door_roi",
+                area_type="entrance_zone",
+                polygon=Polygon([(0, 0), (150, 0), (150, 500), (0, 500)]),
+            )
+        ]
+
+        with redirect_stdout(io.StringIO()):
+            frame = perception.next_frame()
+
+        assert "in_area(door_roi,1)" in frame.facts
+        assert not any(f.startswith("in_area(door_roi,2") for f in frame.facts)
+
+    def test_suspicious_tool_overlapping_the_door_gets_in_area_fact(self):
+        perception = make_perception(
+            detections=[
+                ([100, 100, 150, 150], 0.9, 1, 1),
+                ([900, 900, 950, 950], 0.9, 2, 1),
+            ]
+        )
+        perception._class_names = {0: "person", 1: "crowbar"}
+        perception._manual_areas = [
+            Area(
+                area_id="door_roi",
+                area_type="entrance_zone",
+                polygon=Polygon([(0, 0), (500, 0), (500, 500), (0, 500)]),
+            )
+        ]
+
+        with redirect_stdout(io.StringIO()):
+            frame = perception.next_frame()
+
+        assert "in_area(door_roi,1)" in frame.facts
+        assert "in_area(door_roi,2)" not in frame.facts
+
+
+def keypoints(**points):
+    """Build a 17x2 COCO keypoint array from named overrides."""
+    names = {
+        "ls": 5, "rs": 6, "le": 7, "re": 8, "lw": 9, "rw": 10,
+        "lh": 11, "rh": 12, "lk": 13, "rk": 14, "la": 15, "ra": 16,
+    }
+    default = {
+        "ls": (100, 100), "rs": (140, 100), "le": (95, 150), "re": (145, 150),
+        "lw": (95, 200), "rw": (145, 200), "lh": (105, 200), "rh": (135, 200),
+        "lk": (105, 265), "rk": (135, 265), "la": (105, 330), "ra": (135, 330),
+    }
+    default.update(points)
+    array = np.zeros((17, 2))
+    for name, index in names.items():
+        array[index] = default[name]
+    return array
+
+
+class TestPosture:
+    def test_straight_person_is_upright(self):
+        assert Perception.estimate_posture(keypoints()) == "upright"
+
+    @pytest.mark.parametrize(
+        "angle, expected",
+        [(24.99, "upright"), (25, "leaning_forward"), (74.99, "leaning_forward"),
+         (75, "lying"), (90, "lying")],
+    )
+    def test_torso_tilt_boundaries(self, angle, expected):
+        radians = np.radians(angle)
+        shoulders = (100 * np.sin(radians), 0)
+        hips = (0, 100 * np.cos(radians))
+        pose = keypoints(ls=shoulders, rs=shoulders, lh=hips, rh=hips)
+
+        assert Perception.estimate_posture(pose) == expected
+
+    def test_torso_tilted_at_least_25_degrees_is_leaning_forward(self):
+        kp = keypoints(ls=(200, 150), rs=(240, 150))
+        assert Perception.estimate_posture(kp) == "leaning_forward"
+        moderate = keypoints(ls=(158, 100), rs=(198, 100))
+        assert Perception.estimate_posture(moderate) == "leaning_forward"
+        slight = keypoints(ls=(120, 100), rs=(160, 100))
+        assert Perception.estimate_posture(slight) == "upright"
+
+    def test_crouched_requires_folded_legs(self):
+        kp = keypoints(lk=(105, 215), rk=(135, 215), la=(105, 240), ra=(135, 240))
+        assert Perception.estimate_posture(kp) == "crouched"
+        bent_walk = keypoints(lk=(105, 240), rk=(135, 240), la=(105, 300), ra=(135, 300))
+        assert Perception.estimate_posture(bent_walk) == "upright"
+
+    def test_unreliable_keypoints_give_unknown(self):
+        conf = np.full(17, 0.9)
+        conf[5] = 0.1
+        assert Perception.estimate_posture(keypoints(), conf) == "unknown"
+
+

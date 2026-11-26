@@ -15,6 +15,7 @@ from ultralytics import YOLO, YOLOWorld
 
 from ..common.text import sanitize_atom
 from ..model.types import Area, PerceptionFrame
+from .vocabulary import ScenarioVocabulary
 
 if TYPE_CHECKING:
     from ..logging.events import EventLogger
@@ -30,65 +31,18 @@ class Perception:
         960: (0.07, 0.015, 0.05),
         1280: (0.08, 0.015, 0.05),
     }
-    _FIREARM_CLASSES = {
-        "weapon",
-        "gun",
-        "pistol",
-        "handgun",
-        "firearm",
-        "revolver",
-        "shotgun",
-        "rifle",
-    }
-    _NON_FIREARM_SUSPICIOUS_TOOL_CLASSES = frozenset(
-        {
-            "baseball_bat",
-            "crowbar",
-            "knife",
-            "bag",
-            "backpack",
-            "handbag",
-            "purse",
-            "suitcase",
-            "luggage",
-            "duffel_bag",
-            "sports_bag",
-            "gym_bag",
-            "travel_bag",
-            "tote_bag",
-            "shoulder_bag",
-            "messenger_bag",
-            "briefcase",
-            "shopping_bag",
-            "waist_bag",
-            "fanny_pack",
-        }
-    )
-    _SUSPICIOUS_TOOL_CLASSES = _FIREARM_CLASSES | _NON_FIREARM_SUSPICIOUS_TOOL_CLASSES
-    _SPECIFIC_FIREARM_CLASSES = frozenset({"pistol", "handgun", "revolver", "shotgun", "rifle"})
-    _FACE_COVERING_PERSON_MIN_CONFIDENCE = 0.08
-    _FACE_COVERING_CLASSES = frozenset(
-        {
-            "mask",
-            "face_mask",
-            "balaclava",
-            "ski_mask",
-            "helmet",
-            "motorcycle_helmet",
-            "hood",
-        }
-    )
-    _FACE_COVERING_PERSON_PROMPTS = (
-        ("hooded person", "hood"),
-        ("person wearing a hood", "hood"),
-        ("person wearing a mask", "mask"),
-        ("person wearing a face mask", "face_mask"),
-        ("person wearing a balaclava", "balaclava"),
-        ("person wearing a ski mask", "ski_mask"),
-        ("person wearing a helmet", "helmet"),
-        ("person with face covered", "face_covering"),
-    )
+    _FACE_COVERING_MIN_CONFIDENCE = 0.50
+    _PERSON_MIN_CONFIDENCE = 0.35
+    _FIREARM_MIN_CONFIDENCE = 0.30
+    _TOOL_MIN_CONFIDENCE = 0.25
+    _KEYPOINT_MIN_CONFIDENCE = 0.5
+    _MIN_TORSO_LENGTH = 15.0
+    _LEANING_TILT_DEGREES = 25.0
+    _LYING_TILT_DEGREES = 75.0
     _TRACKER_CONFIG_PATH = Path(__file__).with_name("botsort_resolution_aware.yaml")
+    _PERSON_FRAGMENT_CONTAINMENT = 0.9
+    _PERSON_FRAGMENT_MAX_AREA_RATIO = 0.4
+    _PERSON_MIN_AREA_RATIO = 0.35
     _DARK_BORDER_THRESHOLD = 20
     _DARK_BORDER_RATIO = 0.995
     _MIN_BORDER_RATIO = 0.02
@@ -103,7 +57,7 @@ class Perception:
         areas: list[Area] | None = None,
         logger: EventLogger | None = None,
         door_locator_factory: Callable[[], DoorLocator] | None = None,
-        door_detection_enabled: bool = False,
+        vocabulary: ScenarioVocabulary | None = None,
         frame_skip: int = 1,
         debug_video_path: str | Path | None = None,
     ) -> None:
@@ -112,9 +66,12 @@ class Perception:
 
         self._manual_areas = list(areas) if areas else []
         self._last_known_door_polygons: list[Polygon] = []
+        self._manual_door_locked = False
         self._logged_dynamic_area_mode = False
         self._logger = logger
-        self._door_detection_enabled = door_detection_enabled
+        self._vocabulary = vocabulary or ScenarioVocabulary()
+        self._door_detection_enabled = bool(self._vocabulary.doors)
+        self._video_path = str(video_path)
         self._door_locator_factory = (
             None
             if self._manual_areas or not self._door_detection_enabled
@@ -125,7 +82,7 @@ class Perception:
         self._debug_video_path = (
             None if debug_video_path is None else Path(debug_video_path)
         )
-        self._debug_video_writer: cv2.VideoWriter | None = None
+        self._debug_records: list[tuple] = []
         self._frame_skip = frame_skip
         self._cached_facts: tuple[str, ...] | None = None
         self._cached_debug_detections: tuple[
@@ -152,58 +109,8 @@ class Perception:
         else:
             self._model = YOLOWorld("yolov8s-worldv2.pt")
 
-        # Prompt essenziali (snelliti per accelerare il Text Encoder)
-        self._door_prompts = ["door", "entrance", "front door", "doorway"]
-        self._threat_prompts = [
-            "baseball bat",
-            "crowbar",
-            "knife",
-            "bag",
-            "backpack",
-            "handbag",
-            "purse",
-            "suitcase",
-            "luggage",
-            "duffel bag",
-            "sports bag",
-            "gym bag",
-            "travel bag",
-            "tote bag",
-            "shoulder bag",
-            "messenger bag",
-            "briefcase",
-            "shopping bag",
-            "waist bag",
-            "fanny pack",
-            "weapon",
-            "mask",
-            "face mask",
-            "balaclava",
-            "ski mask",
-            "helmet",
-            "motorcycle helmet",
-            "hood",
-        ]
-        self._face_covering_person_prompts = [
-            prompt for prompt, _ in self._FACE_COVERING_PERSON_PROMPTS
-        ]
-        self._firearm_prompts = [
-            "gun",
-            "pistol",
-            "handgun",
-            "revolver",
-            "shotgun",
-            "rifle",
-        ]
-
-        prompts = (
-            ["person"]
-            + self._threat_prompts
-            + self._face_covering_person_prompts
-            + self._firearm_prompts
-        )
-        if self._door_detection_enabled:
-            prompts += self._door_prompts
+        # I prompt provengono esclusivamente dal rules.lp dello scenario
+        prompts = ["person"] + self._vocabulary.prompts
         self._model.set_classes(prompts)
         self._class_names = getattr(self._model, "names", {})
         self._raw_detection_candidates: list[tuple[list[float], int, float]] = []
@@ -310,13 +217,14 @@ class Perception:
                 cached_detections = self._cached_debug_detections
                 if cached_detections is None:
                     cached_detections = ([], [], [], [])
-                self._write_debug_frame(
-                    frame,
-                    frame_id,
-                    *cached_detections,
-                    self._last_active_areas,
-                    list(self._cached_facts),
-                    inference_skipped=True,
+                self._debug_records.append(
+                    (
+                        frame_id,
+                        *cached_detections,
+                        self._last_active_areas,
+                        self._cached_facts,
+                        True,
+                    )
                 )
             return PerceptionFrame(frame_id=frame_id, facts=self._cached_facts)
 
@@ -393,25 +301,42 @@ class Perception:
             raw_track_ids[index] if index < len(raw_track_ids) else None
             for index in kept_indices
         ]
+        kept_duplicates = self._person_duplicate_filter(
+            xyxy_list, cls_list, confidences
+        )
+        if kept_duplicates is not None:
+            xyxy_list = [xyxy_list[i] for i in kept_duplicates]
+            cls_list = [cls_list[i] for i in kept_duplicates]
+            confidences = [confidences[i] for i in kept_duplicates]
+            raw_entity_ids = [raw_entity_ids[i] for i in kept_duplicates]
         track_ids = [
             raw_id if raw_id is not None else fallback_id
             for fallback_id, raw_id in enumerate(raw_entity_ids, start=1)
         ]
         matched_entity_ids: set[int] = set()
-        track_ids = [
-            self._normalize_entity_id(
-                self._resolve_class_name(int(class_id)),
-                raw_id,
-                xyxy,
+        # Larger person boxes claim their IDs first so partial fragments cannot steal them.
+        assignment_order = sorted(
+            range(len(xyxy_list)),
+            key=lambda index: (
+                -(
+                    max(xyxy_list[index][2] - xyxy_list[index][0], 0.0)
+                    * max(xyxy_list[index][3] - xyxy_list[index][1], 0.0)
+                )
+                if self._entity_class_group(self._resolve_class_name(int(cls_list[index])))
+                == "person"
+                else 0.0
+            ),
+        )
+        assigned_ids: dict[int, int] = {}
+        for index in assignment_order:
+            assigned_ids[index] = self._normalize_entity_id(
+                self._resolve_class_name(int(cls_list[index])),
+                raw_entity_ids[index],
+                xyxy_list[index],
                 frame_id,
                 matched_entity_ids,
             )
-            for xyxy, class_id, raw_id in zip(
-                xyxy_list,
-                cls_list,
-                raw_entity_ids,
-            )
-        ]
+        track_ids = [assigned_ids[index] for index in range(len(xyxy_list))]
 
         # 1. Rilevamento automatico della porta solo per lo scenario Burglary
         current_door_polygons: list[Polygon] = []
@@ -420,20 +345,22 @@ class Perception:
                 door_detections: list[tuple[Polygon, float]] = []
                 for index, (xyxy, cls_id) in enumerate(zip(xyxy_list, cls_list)):
                     class_name = sanitize_atom(self._resolve_class_name(int(cls_id)))
-                    if "door" in class_name or class_name == "doorway":
+                    if class_name in self._vocabulary.doors:
                         x1, y1, x2, y2 = [float(v) for v in xyxy]
                         confidence = confidences[index] if index < len(confidences) else 0.0
                         door_detections.append((box(x1, y1, x2, y2), confidence))
                 current_door_polygons = self._deduplicate_door_polygons(door_detections)
 
-        # Se YOLO trova la porta, aggiorniamo la memoria di persistenza
-        if current_door_polygons:
+        # La porta è fissa: la prima posizione individuata resta valida per tutto il video
+        if self._manual_door_locked:
+            current_door_polygons = []
+        elif current_door_polygons and not self._last_known_door_polygons:
             self._last_known_door_polygons = current_door_polygons
             self._door_locator_factory = None
 
-        target_polygons = current_door_polygons or self._last_known_door_polygons
+        target_polygons = self._last_known_door_polygons
 
-        # FALLBACK VLM (GEMINI): Se YOLO e JSON non individuano la porta
+        # FALLBACK VLM (GEMINI): solo sul primo frame, se YOLO e areas.json non individuano la porta
         if (
             self._door_detection_enabled
             and not target_polygons
@@ -441,22 +368,7 @@ class Perception:
         ):
             if not self._door_fallback_attempted:
                 self._door_fallback_attempted = True
-                try:
-                    vlm_poly = self._detect_door_with_vlm(frame)
-                except Exception:
-                    if self._debug_video_path is not None:
-                        self._write_debug_frame(
-                            frame,
-                            frame_id,
-                            xyxy_list,
-                            cls_list,
-                            confidences,
-                            track_ids,
-                            [],
-                            [],
-                            inference_skipped=False,
-                        )
-                    raise
+                vlm_poly = self._detect_door_with_vlm(frame)
                 if vlm_poly is not None:
                     target_polygons = [vlm_poly]
                     self._last_known_door_polygons = target_polygons
@@ -483,18 +395,6 @@ class Perception:
                     "Neither YOLO nor Gemini could confidently locate a door. "
                     "Check the camera view or provide an areas.json file."
                 )
-            if self._debug_video_path is not None:
-                self._write_debug_frame(
-                    frame,
-                    frame_id,
-                    xyxy_list,
-                    cls_list,
-                    confidences,
-                    track_ids,
-                    [],
-                    [],
-                    inference_skipped=False,
-                )
             raise RuntimeError(
                 f"Zero-Configuration Failure: Unable to detect door at frame_id={frame_id}. "
                 f"{details}"
@@ -511,9 +411,16 @@ class Perception:
                 if self._logger is not None:
                     self._logger.info("Areas mode: Dynamic runtime detection.", console=True)
                 self._logged_dynamic_area_mode = True
-
         elif self._manual_areas:
             active_areas = list(self._manual_areas)
+            self._manual_door_locked = self._door_detection_enabled
+            if self._door_detection_enabled and not self._logged_dynamic_area_mode:
+                if self._logger is not None:
+                    self._logger.info(
+                        "YOLO did not detect a door; using the areas file.",
+                        console=True,
+                    )
+                self._logged_dynamic_area_mode = True
 
         facts = [f"area({area.area_id},{area.area_type})" for area in active_areas]
 
@@ -527,9 +434,7 @@ class Perception:
         if boxes is not None and len(boxes) > 0:
             for local_index, (xyxy, cls_id) in enumerate(zip(xyxy_list, cls_list), start=1):
                 class_name = sanitize_atom(self._resolve_class_name(int(cls_id)))
-                if self._door_detection_enabled and (
-                    "door" in class_name or class_name == "doorway"
-                ):
+                if class_name in self._vocabulary.doors:
                     continue
 
                 x1, y1, x2, y2 = [float(v) for v in xyxy]
@@ -553,15 +458,13 @@ class Perception:
                     facts.append(f"object({object_id},person,{centroid_x},{centroid_y})")
 
                     is_in_door_roi = False
-                    expanded_obj_box = box(x1 - 40.0, y1 - 40.0, x2 + 40.0, y2 + 40.0)
-
                     for area in active_areas:
-                        if area.polygon.intersects(expanded_obj_box):
+                        if self._overlaps_area(area, [x1, y1, x2, y2]):
                             facts.append(f"in_area({area.area_id},{object_id})")
-                            if "door_roi" in area.area_id or area.area_type == "entrance_zone":
+                            if area.area_type == "entrance_zone":
                                 is_in_door_roi = True
 
-                    # Esegue YOLO-Pose SOLO se la persona è nell'area d'ingresso
+                    # YOLO-Pose una sola volta per frame e solo per chi tocca la porta
                     box_area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
                     if (
                         is_in_door_roi
@@ -572,30 +475,20 @@ class Perception:
                         if pose_results is None:
                             if self._pose_model is None:
                                 self._pose_model = YOLO(self._pose_model_path)
-                            
+
                             pose_results = self._pose_model(
                                 frame, device=self._yolo_device, verbose=False
                             )[0]
 
-                        if pose_results.keypoints is not None and len(pose_results.keypoints) > 0:
-                            best_kp = None
-                            min_dist = float("inf")
+                        keypoints = self._match_keypoints(
+                            pose_results, [x1, y1, x2, y2]
+                        )
+                        if keypoints is not None:
+                            kp_xy, kp_conf = keypoints
+                            posture = Perception.estimate_posture(kp_xy, kp_conf)
+                            facts.append(f"has_posture({object_id},{posture})")
 
-                            for kp_data in pose_results.keypoints:
-                                kp_xy = kp_data.xy[0].cpu().numpy()
-                                if len(kp_xy) >= 17:
-                                    kp_center_x = (kp_xy[5][0] + kp_xy[6][0] + kp_xy[11][0] + kp_xy[12][0]) / 4.0
-                                    kp_center_y = (kp_xy[5][1] + kp_xy[6][1] + kp_xy[11][1] + kp_xy[12][1]) / 4.0
-                                    dist = (centroid_x - kp_center_x) ** 2 + (centroid_y - kp_center_y) ** 2
-                                    if dist < min_dist:
-                                        min_dist = dist
-                                        best_kp = kp_xy
-
-                            if best_kp is not None:
-                                posture = Perception.estimate_posture(best_kp)
-                                facts.append(f"has_posture({object_id},{posture})")
-
-                elif class_name in self._FACE_COVERING_CLASSES:
+                elif class_name in self._vocabulary.face_coverings:
                     face_covering_detections.append(
                         (class_name, [x1, y1, x2, y2], confidence)
                     )
@@ -603,9 +496,14 @@ class Perception:
                     detected_by_class[class_name].append(object_id)
                     facts.append(f"threat_object({object_id})")
                     facts.append(f"object({object_id},{class_name},{centroid_x},{centroid_y})")
-                    if class_name in self._SUSPICIOUS_TOOL_CLASSES:
+                    if class_name in self._vocabulary.suspicious_tools:
                         threat_boxes.append(
                             (object_id, class_name, [x1, y1, x2, y2])
+                        )
+                        facts.extend(
+                            f"in_area({area.area_id},{object_id})"
+                            for area in active_areas
+                            if self._overlaps_area(area, [x1, y1, x2, y2])
                         )
 
         face_coverings_by_person: dict[int, tuple[str, float]] = {}
@@ -633,8 +531,7 @@ class Perception:
                 class_name
             )
             if (
-                class_name not in self._FIREARM_CLASSES
-                and class_name not in self._NON_FIREARM_SUSPICIOUS_TOOL_CLASSES
+                class_name not in self._vocabulary.suspicious_tools
                 and person_face_covering_class is None
             ):
                 continue
@@ -649,14 +546,19 @@ class Perception:
                 continue
 
             source_box = self._map_box_to_source(raw_xyxy, transform)
+            if person_face_covering_class is not None and any(
+                self._is_person_fragment(source_box, person_box)
+                for _, person_box in person_boxes
+            ):
+                continue
             duplicate = False
             for existing_box, existing_class_id in zip(xyxy_list, cls_list):
                 existing_class = sanitize_atom(
                     self._resolve_class_name(int(existing_class_id))
                 )
                 same_tool_group = (
-                    class_name in self._FIREARM_CLASSES
-                    and existing_class in self._FIREARM_CLASSES
+                    class_name in self._vocabulary.firearms
+                    and existing_class in self._vocabulary.firearms
                 )
                 if (
                     (class_name == existing_class or same_tool_group)
@@ -692,14 +594,8 @@ class Perception:
                     cls_list.append(float(class_id))
                     confidences.append(confidence)
                     track_ids.append(supplemental_id)
-                    expanded_person_box = box(
-                        source_box[0] - 40.0,
-                        source_box[1] - 40.0,
-                        source_box[2] + 40.0,
-                        source_box[3] + 40.0,
-                    )
                     for area in active_areas:
-                        if area.polygon.intersects(expanded_person_box):
+                        if self._overlaps_area(area, source_box):
                             facts.append(f"in_area({area.area_id},{person_id})")
                 record_face_covering(
                     person_id,
@@ -725,9 +621,14 @@ class Perception:
                 facts.append(
                     f"object({supplemental_id},{class_name},{centroid_x},{centroid_y})"
                 )
-                if class_name in self._SUSPICIOUS_TOOL_CLASSES:
+                if class_name in self._vocabulary.suspicious_tools:
                     threat_boxes.append(
                         (supplemental_id, class_name, source_box)
+                    )
+                    facts.extend(
+                        f"in_area({area.area_id},{supplemental_id})"
+                        for area in active_areas
+                        if self._overlaps_area(area, source_box)
                     )
 
         for person_id, (class_name, _) in face_coverings_by_person.items():
@@ -754,20 +655,21 @@ class Perception:
             list(confidences),
             list(track_ids),
         )
+        self._cached_facts = tuple(facts)
         if self._debug_video_path is not None:
-            self._write_debug_frame(
-                frame,
-                frame_id,
-                xyxy_list,
-                cls_list,
-                confidences,
-                track_ids,
-                active_areas,
-                facts,
-                inference_skipped=False,
+            self._debug_records.append(
+                (
+                    frame_id,
+                    [list(xyxy) for xyxy in xyxy_list],
+                    list(cls_list),
+                    list(confidences),
+                    list(track_ids),
+                    active_areas,
+                    self._cached_facts,
+                    False,
+                )
             )
 
-        self._cached_facts = tuple(facts)
         return PerceptionFrame(
             frame_id=frame_id,
             facts=self._cached_facts,
@@ -837,9 +739,8 @@ class Perception:
                 return cls._CONFIDENCE_THRESHOLDS[size]
         return cls._CONFIDENCE_THRESHOLDS[cls._INFERENCE_SIZES[-1]]
 
-    @classmethod
     def _confidence_threshold_for_class(
-        cls,
+        self,
         class_name: str,
         *,
         detection_min_confidence: float,
@@ -847,14 +748,20 @@ class Perception:
         generic_firearm_min_confidence: float,
     ) -> float:
         normalized_class = sanitize_atom(class_name)
-        if normalized_class in cls._SPECIFIC_FIREARM_CLASSES:
-            return firearm_min_confidence
-        if normalized_class in cls._FIREARM_CLASSES:
-            return generic_firearm_min_confidence
-        if normalized_class in cls._NON_FIREARM_SUSPICIOUS_TOOL_CLASSES:
-            return max(0.02, detection_min_confidence - 0.02)
-        if cls._face_covering_class_for_person_prompt(normalized_class) is not None:
-            return cls._FACE_COVERING_PERSON_MIN_CONFIDENCE
+        vocabulary = self._vocabulary
+        if normalized_class == "person":
+            return max(self._PERSON_MIN_CONFIDENCE, detection_min_confidence)
+        if normalized_class in vocabulary.specific_firearms:
+            return max(self._FIREARM_MIN_CONFIDENCE, firearm_min_confidence)
+        if normalized_class in vocabulary.firearms:
+            return max(self._FIREARM_MIN_CONFIDENCE, generic_firearm_min_confidence)
+        if normalized_class in vocabulary.non_firearm_tools:
+            return max(self._TOOL_MIN_CONFIDENCE, detection_min_confidence)
+        if (
+            normalized_class in vocabulary.face_coverings
+            or self._face_covering_class_for_person_prompt(normalized_class) is not None
+        ):
+            return max(self._FACE_COVERING_MIN_CONFIDENCE, detection_min_confidence)
         return detection_min_confidence
 
     @staticmethod
@@ -908,14 +815,14 @@ class Perception:
             return None
         if self._logger is not None:
             self._logger.info(
-                "YOLO did not detect a door; requesting one Gemini fallback analysis.",
+                "YOLO did not detect a door; requesting one Gemini fallback analysis of the whole video.",
                 console=True,
             )
 
         locator = self._door_locator_factory()
         self._door_locator_factory = None
         try:
-            location = locator.locate_door(frame)
+            location = locator.locate_door(self._video_path)
         finally:
             close_method = getattr(locator, "close", None)
             if callable(close_method):
@@ -943,11 +850,27 @@ class Perception:
             raise RuntimeError("Gemini returned an invalid door bounding box")
         return polygon
 
+    def _person_color(
+        self,
+        object_id: str,
+        in_area_ids: set[str],
+        postures: dict[str, str],
+    ) -> tuple[int, int, int]:
+        """BGR color: orange for unknown posture at the door, yellow for a suspicious one."""
+        posture = postures.get(object_id)
+        if object_id in in_area_ids:
+            if posture == "unknown":
+                return (0, 165, 255)
+            if posture in self._vocabulary.suspicious_postures:
+                return (0, 255, 255)
+        return (255, 180, 0)
+
     def close(self) -> None:
         self._capture.release()
-        if self._debug_video_writer is not None:
-            self._debug_video_writer.release()
-            self._debug_video_writer = None
+        if getattr(self, "_status_line_visible", False):
+            sys.stdout.write("\r\033[2K")
+            sys.stdout.flush()
+            self._status_line_visible = False
 
     @staticmethod
     def _associate_face_covering_with_person(
@@ -1000,12 +923,8 @@ class Perception:
             )
         self._raw_detection_candidates = candidates
 
-    @classmethod
-    def _face_covering_class_for_person_prompt(cls, class_name: str) -> str | None:
-        for prompt, covering_class in cls._FACE_COVERING_PERSON_PROMPTS:
-            if sanitize_atom(prompt) == class_name:
-                return covering_class
-        return None
+    def _face_covering_class_for_person_prompt(self, class_name: str) -> str | None:
+        return self._vocabulary.face_covering_for_person_prompt(class_name)
 
     @staticmethod
     def _associate_person_detection_with_person(
@@ -1054,6 +973,60 @@ class Perception:
 
         return max(candidates)[2] if candidates else None
 
+    @classmethod
+    def _is_person_fragment(cls, fragment: list[float], person: list[float]) -> bool:
+        fragment_area = max(fragment[2] - fragment[0], 0.0) * max(
+            fragment[3] - fragment[1], 0.0
+        )
+        person_area = max(person[2] - person[0], 0.0) * max(
+            person[3] - person[1], 0.0
+        )
+        if fragment_area <= 0 or fragment_area >= person_area * cls._PERSON_FRAGMENT_MAX_AREA_RATIO:
+            return False
+        intersection = max(min(fragment[2], person[2]) - max(fragment[0], person[0]), 0.0) * max(
+            min(fragment[3], person[3]) - max(fragment[1], person[1]), 0.0
+        )
+        return intersection / fragment_area >= cls._PERSON_FRAGMENT_CONTAINMENT
+
+    def _person_duplicate_filter(
+        self,
+        xyxy_list: list[list[float]],
+        cls_list: list[float],
+        confidences: list[float],
+    ) -> list[int] | None:
+        """Return indices to keep after dropping fragment/duplicate person boxes.
+
+        A person box mostly contained in a larger person box, or nearly identical
+        to a more confident one, is a fragment of the same person and would
+        otherwise receive its own spurious ID.
+        """
+        person_indices = [
+            index
+            for index, class_id in enumerate(cls_list)
+            if sanitize_atom(self._resolve_class_name(int(class_id))) == "person"
+        ]
+        dropped: set[int] = set()
+        for index in person_indices:
+            box_a = xyxy_list[index]
+            for other in person_indices:
+                if other == index or other in dropped:
+                    continue
+                box_b = xyxy_list[other]
+                if self._is_person_fragment(box_a, box_b):
+                    dropped.add(index)
+                    break
+        for position, index in enumerate(person_indices):
+            for other in person_indices[position + 1 :]:
+                if index in dropped or other in dropped:
+                    continue
+                if self._box_iou(xyxy_list[index], xyxy_list[other]) >= 0.7:
+                    dropped.add(
+                        index if confidences[index] < confidences[other] else other
+                    )
+        if not dropped:
+            return None
+        return [i for i in range(len(xyxy_list)) if i not in dropped]
+
     @staticmethod
     def _box_iou(first: list[float], second: list[float]) -> float:
         intersection_width = max(min(first[2], second[2]) - max(first[0], second[0]), 0.0)
@@ -1064,15 +1037,14 @@ class Perception:
         union_area = first_area + second_area - intersection_area
         return intersection_area / union_area if union_area > 0 else 0.0
 
-    @classmethod
-    def _entity_class_group(cls, class_name: str) -> str:
+    def _entity_class_group(self, class_name: str) -> str:
         normalized_class = sanitize_atom(class_name)
         if (
             normalized_class == "person"
-            or cls._face_covering_class_for_person_prompt(normalized_class) is not None
+            or self._face_covering_class_for_person_prompt(normalized_class) is not None
         ):
             return "person"
-        if normalized_class in cls._FIREARM_CLASSES:
+        if normalized_class in self._vocabulary.firearms:
             return "firearm"
         return normalized_class
 
@@ -1116,7 +1088,9 @@ class Perception:
             class_group,
             str(int(raw_id)),
         ) if raw_id is not None else None
-        if entity_id is None and tracker_key is not None:
+        # Raw tracker IDs churn for crouched/occluded people, so persons are
+        # re-identified geometrically instead of through the tracker mapping.
+        if entity_id is None and tracker_key is not None and class_group != "person":
             mapped_entity = self._tracker_entity_ids.get(tracker_key)
             if mapped_entity is not None and mapped_entity[0] not in matched_entity_ids:
                 entity_id = mapped_entity[0]
@@ -1153,13 +1127,40 @@ class Perception:
                     min(box_diagonal * 0.35, box_diagonal * 0.1 * frames_since_seen),
                 )
                 overlap = self._box_iou(xyxy, previous_box)
-                if overlap >= 0.15 or distance <= max_distance:
+                inter = max(min(xyxy[2], previous_box[2]) - max(xyxy[0], previous_box[0]), 0.0) * max(
+                    min(xyxy[3], previous_box[3]) - max(xyxy[1], previous_box[1]), 0.0
+                )
+                smaller = max(
+                    min(
+                        (xyxy[2] - xyxy[0]) * (xyxy[3] - xyxy[1]),
+                        (previous_box[2] - previous_box[0])
+                        * (previous_box[3] - previous_box[1]),
+                    ),
+                    1.0,
+                )
+                containment = inter / smaller
+                larger = max(
+                    max(
+                        (xyxy[2] - xyxy[0]) * (xyxy[3] - xyxy[1]),
+                        (previous_box[2] - previous_box[0])
+                        * (previous_box[3] - previous_box[1]),
+                    ),
+                    1.0,
+                )
+                if class_group == "person" and smaller / larger < self._PERSON_MIN_AREA_RATIO:
+                    continue
+                if (
+                    overlap >= 0.15
+                    or distance <= max_distance
+                    or (class_group == "person" and containment >= 0.6)
+                ):
+                    score = max(overlap, containment * 0.7) - 0.002 * frames_since_seen
                     frame_gap_candidates.append(
-                        (overlap, -distance / box_diagonal, candidate_id)
+                        (score, -distance / box_diagonal, -candidate_id)
                     )
 
             if frame_gap_candidates:
-                entity_id = max(frame_gap_candidates)[2]
+                entity_id = -max(frame_gap_candidates)[2]
 
         if entity_id is None:
             entity_id = self._next_entity_id
@@ -1171,7 +1172,7 @@ class Perception:
         matched_entity_ids.add(entity_id)
         return entity_id
 
-    def _write_debug_frame(
+    def _render_debug_frame(
         self,
         frame: np.ndarray,
         frame_id: int,
@@ -1180,14 +1181,13 @@ class Perception:
         confidences: list[float],
         track_ids: list[int | float],
         areas: list[Area],
-        facts: list[str],
-        *,
+        facts: tuple[str, ...],
         inference_skipped: bool,
-    ) -> None:
+        confirmed_ids: set[str],
+        potential_ids: set[str],
+    ) -> np.ndarray:
         annotated = frame.copy()
         in_area_ids: set[str] = set()
-        threat_ids: set[str] = set()
-        persons_with_suspicious_tools: set[str] = set()
         postures: dict[str, str] = {}
         face_coverings: dict[str, list[str]] = {}
         for fact in facts:
@@ -1195,12 +1195,6 @@ class Perception:
                 args = fact[len("in_area(") : -1].split(",", maxsplit=1)
                 if len(args) == 2:
                     in_area_ids.add(args[1])
-            elif fact.startswith("threat_object(") and fact.endswith(")"):
-                threat_ids.add(fact[len("threat_object(") : -1])
-            elif fact.startswith("person_tool_overlap(") and fact.endswith(")"):
-                args = fact[len("person_tool_overlap(") : -1].split(",", maxsplit=1)
-                if len(args) == 2:
-                    persons_with_suspicious_tools.add(args[0])
             elif fact.startswith("has_posture(") and fact.endswith(")"):
                 args = fact[len("has_posture(") : -1].split(",", maxsplit=1)
                 if len(args) == 2:
@@ -1212,7 +1206,7 @@ class Perception:
 
         for area in areas:
             points = np.rint(np.asarray(area.polygon.exterior.coords)).astype(np.int32)
-            cv2.polylines(annotated, [points], True, (0, 255, 255), 2)
+            cv2.polylines(annotated, [points], True, (0, 255, 0), 2)
             anchor_x, anchor_y = points[0]
             cv2.putText(
                 annotated,
@@ -1220,7 +1214,7 @@ class Perception:
                 (int(anchor_x), max(18, int(anchor_y) - 6)),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.55,
-                (0, 255, 255),
+                (0, 255, 0),
                 2,
                 cv2.LINE_AA,
             )
@@ -1233,27 +1227,25 @@ class Perception:
                 else index
             )
             object_key = str(object_id)
-            if (
-                class_name in self._FACE_COVERING_CLASSES
-            ):
+            if class_name in self._vocabulary.face_coverings:
                 continue
             if self._face_covering_class_for_person_prompt(class_name) is not None:
                 if object_key not in face_coverings:
                     continue
                 class_name = "person"
             confidence = confidences[index - 1] if index - 1 < len(confidences) else 0.0
-            if (
-                object_key in threat_ids
-                or object_key in persons_with_suspicious_tools
-            ):
+            if object_key in confirmed_ids:
                 color = (0, 0, 255)
+            elif object_key in potential_ids:
+                color = (0, 165, 255)
             elif class_name == "person":
-                if object_key in face_coverings:
-                    color = (0, 255, 255)
-                else:
-                    color = (0, 165, 255) if object_key in in_area_ids else (255, 180, 0)
+                color = self._person_color(object_key, in_area_ids, postures)
             else:
-                color = (0, 255, 0) if "door" in class_name else (255, 255, 0)
+                color = (
+                    (0, 255, 0)
+                    if class_name in self._vocabulary.doors
+                    else (255, 255, 0)
+                )
 
             x1, y1, x2, y2 = (int(round(value)) for value in xyxy)
             cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
@@ -1287,14 +1279,11 @@ class Perception:
                     center = (int(x_value), int(y_value))
                 except ValueError:
                     continue
-                color = (0, 165, 255) if object_id in in_area_ids else (255, 180, 0)
-                if (
-                    object_id in threat_ids
-                    or object_id in persons_with_suspicious_tools
-                ):
+                color = self._person_color(object_id, in_area_ids, postures)
+                if object_id in confirmed_ids:
                     color = (0, 0, 255)
-                if object_id in face_coverings:
-                    color = (0, 255, 255)
+                elif object_id in potential_ids:
+                    color = (0, 165, 255)
                 cv2.circle(annotated, center, 6, color, -1)
                 cached_label = f"{class_name} id={object_id} cached"
                 if object_id in face_coverings:
@@ -1358,29 +1347,66 @@ class Perception:
                 cv2.LINE_AA,
             )
 
-        if self._debug_video_writer is None:
-            if self._debug_video_path is None:
-                raise RuntimeError("Perception debug video path is not configured")
-            self._debug_video_path.parent.mkdir(parents=True, exist_ok=True)
-            self._debug_video_writer = cv2.VideoWriter(
-                str(self._debug_video_path),
-                cv2.VideoWriter_fourcc(*"mp4v"),
-                self._fps,
-                (frame_width, frame_height),
-            )
-            if not self._debug_video_writer.isOpened():
-                self._debug_video_writer.release()
-                self._debug_video_writer = None
-                raise RuntimeError(
-                    f"Cannot create perception debug video: {self._debug_video_path}"
-                )
-            if self._logger is not None:
-                self._logger.info(
-                    f"Perception debug video: {self._debug_video_path}",
-                    console=False,
-                )
+        return annotated
 
-        self._debug_video_writer.write(annotated)
+    def write_debug_video(
+        self,
+        confirmed_frames: dict[str, set[int]],
+        potential_frames: dict[str, set[int]],
+    ) -> Path | None:
+        """Render the annotated video once reasoning is complete.
+
+        Boxes are red from the frames where their id has a confirmed anomaly and
+        yellow where it has a candidate anomaly. Nothing is written if no frame
+        was processed, e.g. when the run aborted before reaching a valid state.
+        """
+        if self._debug_video_path is None or not self._debug_records:
+            return None
+
+        capture = cv2.VideoCapture(self._video_path)
+        if not capture.isOpened():
+            raise RuntimeError(f"OpenCV cannot reopen video: {self._video_path}")
+        writer: cv2.VideoWriter | None = None
+        try:
+            for record in self._debug_records:
+                ok, frame = capture.read()
+                if not ok:
+                    break
+                frame_id = record[0]
+                confirmed = {
+                    key for key, frames in confirmed_frames.items() if frame_id in frames
+                }
+                potential = {
+                    key for key, frames in potential_frames.items() if frame_id in frames
+                }
+                annotated = self._render_debug_frame(
+                    frame, *record, confirmed, potential
+                )
+                if writer is None:
+                    self._debug_video_path.parent.mkdir(parents=True, exist_ok=True)
+                    height, width = annotated.shape[:2]
+                    writer = cv2.VideoWriter(
+                        str(self._debug_video_path),
+                        cv2.VideoWriter_fourcc(*"mp4v"),
+                        self._fps,
+                        (width, height),
+                    )
+                    if not writer.isOpened():
+                        writer.release()
+                        raise RuntimeError(
+                            f"Cannot create perception debug video: {self._debug_video_path}"
+                        )
+                writer.write(annotated)
+        finally:
+            capture.release()
+            if writer is not None:
+                writer.release()
+        if self._logger is not None:
+            self._logger.info(
+                f"Perception debug video: {self._debug_video_path}",
+                console=False,
+            )
+        return self._debug_video_path
 
     @property
     def fps(self) -> float:
@@ -1426,31 +1452,100 @@ class Perception:
 
         sys.stdout.write(f"\r\033[2K{status}")
         sys.stdout.flush()
+        self._status_line_visible = True
 
     @staticmethod
-    def estimate_posture(keypoints_xy: np.ndarray) -> str:
+    def _overlaps_area(area: Area, xyxy: list[float]) -> bool:
+        return area.polygon.intersection(box(*xyxy)).area > 0
+
+    @staticmethod
+    def _match_keypoints(
+        pose_results: object,
+        person_xyxy: list[float],
+    ) -> tuple[np.ndarray, np.ndarray] | None:
+        """Return the pose whose torso centre is inside the person box and nearest to its centre."""
+        keypoints = getattr(pose_results, "keypoints", None)
+        if keypoints is None or len(keypoints) == 0:
+            return None
+        x1, y1, x2, y2 = person_xyxy
+        center_x, center_y = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        best: tuple[float, np.ndarray, np.ndarray] | None = None
+        for kp_data in keypoints:
+            kp_xy = kp_data.xy[0].cpu().numpy()
+            if len(kp_xy) < 17:
+                continue
+            raw_conf = getattr(kp_data, "conf", None)
+            kp_conf = (
+                raw_conf[0].cpu().numpy()
+                if raw_conf is not None
+                else np.ones(len(kp_xy))
+            )
+            torso = kp_xy[[5, 6, 11, 12]]
+            torso_x = float(torso[:, 0].mean())
+            torso_y = float(torso[:, 1].mean())
+            if not (x1 <= torso_x <= x2 and y1 <= torso_y <= y2):
+                continue
+            distance = (center_x - torso_x) ** 2 + (center_y - torso_y) ** 2
+            if best is None or distance < best[0]:
+                best = (distance, kp_xy, kp_conf)
+        return None if best is None else (best[1], best[2])
+
+    @staticmethod
+    def _visible_point(
+        keypoints_xy: np.ndarray,
+        keypoints_conf: np.ndarray | None,
+        indices: tuple[int, ...],
+    ) -> np.ndarray | None:
+        """Mean of the requested keypoints, or None if any is missing or unreliable."""
+        points = []
+        for index in indices:
+            if index >= len(keypoints_xy):
+                return None
+            if (
+                keypoints_conf is not None
+                and keypoints_conf[index] < Perception._KEYPOINT_MIN_CONFIDENCE
+            ):
+                return None
+            points.append(np.asarray(keypoints_xy[index], dtype=float))
+        return np.mean(points, axis=0)
+
+    @staticmethod
+    def estimate_posture(
+        keypoints_xy: np.ndarray,
+        keypoints_conf: np.ndarray | None = None,
+    ) -> str:
+        """Classify posture from COCO keypoints.
+
+        Returns lying, leaning_forward (torso tilted at least 25 degrees from
+        vertical), crouched, upright, or unknown when shoulders and hips are not
+        reliably visible.
+        """
         if keypoints_xy is None or len(keypoints_xy) < 17:
             return "unknown"
-
-        shoulder_y = (keypoints_xy[5][1] + keypoints_xy[6][1]) / 2.0
-        hip_y = (keypoints_xy[11][1] + keypoints_xy[12][1]) / 2.0
-        knee_y = (keypoints_xy[13][1] + keypoints_xy[14][1]) / 2.0
-        ankle_y = (keypoints_xy[15][1] + keypoints_xy[16][1]) / 2.0
-
-        torso_height = abs(hip_y - shoulder_y)
-        if torso_height < 15.0:
+        visible = Perception._visible_point
+        shoulders = visible(keypoints_xy, keypoints_conf, (5, 6))
+        hips = visible(keypoints_xy, keypoints_conf, (11, 12))
+        if shoulders is None or hips is None:
             return "unknown"
 
-        has_legs = knee_y > 0 and ankle_y > 0 and hip_y > 0
+        torso_length = float(np.linalg.norm(shoulders - hips))
+        if torso_length < Perception._MIN_TORSO_LENGTH:
+            return "unknown"
 
-        if has_legs:
-            leg_vertical_extension = abs(ankle_y - hip_y)
-            thigh_vertical = abs(knee_y - hip_y)
+        tilt = float(
+            np.degrees(np.arctan2(abs(shoulders[0] - hips[0]), hips[1] - shoulders[1]))
+        )
+        if tilt >= Perception._LYING_TILT_DEGREES:
+            return "lying"
+        if tilt >= Perception._LEANING_TILT_DEGREES:
+            return "leaning_forward"
 
-            if leg_vertical_extension < (torso_height * 0.85):
+        knees = visible(keypoints_xy, keypoints_conf, (13, 14))
+        ankles = visible(keypoints_xy, keypoints_conf, (15, 16))
+        if knees is not None and ankles is not None:
+            if (
+                abs(ankles[1] - hips[1]) < 0.5 * torso_length
+                and abs(knees[1] - hips[1]) < 0.25 * torso_length
+            ):
                 return "crouched"
-
-            if thigh_vertical < (torso_height * 0.35):
-                return "crouched"
-
         return "upright"

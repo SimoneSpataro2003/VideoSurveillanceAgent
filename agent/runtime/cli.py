@@ -130,6 +130,18 @@ def resolve_runtime_paths(args: argparse.Namespace) -> RuntimePaths:
     if scenario_dir is not None and not args.video_path:
         scenario_video = _discover_scenario_video(scenario_dir)
     scenario_areas = _scenario_file(scenario_dir, "areas.json")
+    if args.video_path:
+        video_areas = Path(args.video_path).with_name(
+            f"{Path(args.video_path).stem}.areas.json"
+        )
+    elif scenario_video is not None:
+        video_areas = Path(scenario_video).with_name(
+            f"{Path(scenario_video).stem}.areas.json"
+        )
+    else:
+        video_areas = None
+    if video_areas is not None and video_areas.is_file():
+        scenario_areas = video_areas
     scenario_rules = _scenario_file(scenario_dir, "rules.lp")
 
     video_path = _pick_required_path(
@@ -165,6 +177,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     from ..reasoning.config import DpSrConfig
     from ..reasoning.reasoner import DpSrReasoner
     from ..vision.perception import Perception
+    from ..vision.vocabulary import ScenarioVocabulary
     from ..vlm import (
         VLMConfig,
         VisualReasoner,
@@ -212,7 +225,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             areas = Perception.load_areas_from_json(str(runtime_paths.areas_path))
             if areas:
-                event_logger.info(_format_loaded_areas(areas), console=True)
+                message = _format_loaded_areas(areas)
+                if ScenarioVocabulary.from_rules_file(runtime_paths.rules_path).doors:
+                    message += " (used only if YOLO does not detect the door)"
+                event_logger.info(message, console=True)
 
         # 1. Istanziazione DP-SR Reasoner e AVVIO IMMEDIATO della JVM in background
         reasoner = DpSrReasoner(
@@ -241,10 +257,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         #risoluzione ritardata del device (l'import di torch avviene ora, mentre Java è già in caricamento)
         yolo_device = args.yolo_device or _default_yolo_device()
 
-        door_detection_enabled = _is_burglary_scenario(args.scenario)
+        vocabulary = ScenarioVocabulary.from_rules_file(runtime_paths.rules_path)
         gemini_api_key = (
             _resolve_vlm_api_key(args.vlm_api_key)
-            if door_detection_enabled
+            if vocabulary.doors
             else None
         )
         door_locator_factory = None
@@ -253,6 +269,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             door_locator_factory = lambda: build_gemini_door_locator(
                 gemini_api_key=api_key,
                 gemini_model=args.vlm_model,
+                logger=event_logger,
             )
         gemini_api_key = None
 
@@ -264,7 +281,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             areas=areas,
             logger=event_logger,
             door_locator_factory=door_locator_factory,
-            door_detection_enabled=door_detection_enabled,
+            vocabulary=vocabulary,
             frame_skip=args.frame_skip,
             debug_video_path=output_dir / "video" / f"{video_name}.mp4",
         )
@@ -331,10 +348,6 @@ def _resolve_scenario_dir(raw_path: str | None) -> Path | None:
     if not scenario_dir.is_dir():
         raise ValueError(f"Scenario path is not a directory: {scenario_dir}")
     return scenario_dir
-
-
-def _is_burglary_scenario(raw_path: str | None) -> bool:
-    return raw_path is not None and Path(raw_path).name.casefold() == "burglary"
 
 
 def _scenario_file(scenario_dir: Path | None, filename: str) -> Path | None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import tempfile
 import time
 from pathlib import Path
@@ -7,9 +8,11 @@ from typing import TYPE_CHECKING, Any, Callable
 
 try:
     from google import genai
+    from google.genai import errors as genai_errors
     from google.genai import types as genai_types
 except ImportError:  # pragma: no cover - exercised only when dependency is missing
     genai = None
+    genai_errors = None
     genai_types = None
 
 import cv2
@@ -28,6 +31,7 @@ from .gemini_payload import (
 )
 
 if TYPE_CHECKING:
+    from ...logging.events import EventLogger
     from ..models import ExtractedClip
 
 
@@ -60,6 +64,9 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
     JPEG frames or as an MP4 video. Large videos are uploaded through the Gemini
     Files API, while smaller videos are sent inline.
     """
+    _DOOR_LOCATION_ATTEMPTS = 3
+    _UNAVAILABLE_ATTEMPTS = 3
+
     def __init__(
         self,
         api_key: str,
@@ -67,6 +74,7 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
         input_mode: str = "video",
         timeout_s: float = 30.0,
         inline_video_max_bytes: int = INLINE_VIDEO_MAX_BYTES,
+        logger: EventLogger | None = None,
     ) -> None:
         """Initialize the Gemini VLM classifier.
 
@@ -78,6 +86,7 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
             timeout_s: Maximum time to wait for uploaded video processing.
             inline_video_max_bytes: Maximum video size, in bytes, that can be
                 sent inline instead of using the Files API.
+            logger: Optional logger for transient API errors.
 
         Raises:
             ValueError: If the API key, model name, or input mode is invalid.
@@ -97,6 +106,7 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
         self._input_mode = input_mode
         self._timeout_s = timeout_s
         self._inline_video_max_bytes = inline_video_max_bytes
+        self._logger = logger
         self._client = _build_genai_client(api_key=normalized_api_key)
 
     def __call__(
@@ -135,29 +145,27 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
 
     def locate_door(
         self,
-        frame: np.ndarray,
+        video_path: str,
     ) -> tuple[float, float, float, float, float] | None:
-        """Locate the main door in a frame using normalized xyxy coordinates."""
+        """Locate the main door in a whole video using normalized xyxy coordinates."""
         if genai_types is None:
             raise RuntimeError(
                 "google-genai is not installed. Install it to use the Gemini VLM backend."
             )
-        ok, encoded = cv2.imencode(
-            ".jpg",
-            frame,
-            [int(cv2.IMWRITE_JPEG_QUALITY), 90],
-        )
-        if not ok:
-            raise RuntimeError("Failed to encode frame for Gemini door detection")
+        capture = cv2.VideoCapture(video_path)
+        width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        capture.release()
+        if width <= 0 or height <= 0:
+            raise RuntimeError(f"Cannot read video dimensions: {video_path}")
 
-        image_part = genai_types.Part.from_bytes(
-            data=encoded.tobytes(),
-            mime_type="image/jpeg",
-        )
-        height, width = frame.shape[:2]
+        video_part, cleanup = self._video_file_part(video_path)
         prompt = (
-            "Inspect this surveillance-camera image and locate the main physical "
+            "Inspect this surveillance-camera video and locate the main physical "
             "entrance door or doorway that a person could use to enter the building. "
+            "The camera is fixed, so the door stays in the same place throughout the "
+            "video: watch the whole video, including moments when people interact "
+            "with it, to find where it is. "
             f"The complete original frame is {width} pixels wide and {height} pixels "
             "high. Return coordinates normalized relative to this full frame: "
             "xmin=x_pixel/width, ymin=y_pixel/height, xmax=x_pixel/width, "
@@ -171,7 +179,7 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
             "frame, hinges, threshold, and surrounding wall context to distinguish "
             "it from windows, furniture, and other rectangular objects. If the "
             "entrance is identifiable despite the camera angle or orientation, "
-            "set found to true. Set found to false only when the image does not "
+            "set found to true. Set found to false only when the video does not "
             "provide enough visual evidence to identify a plausible entrance. "
             "Analyze the full image, including its bottom and side edges. If the "
             "door touches or is partly cut off by an image edge, return the "
@@ -180,11 +188,51 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
             "[xmin, ymin, xmax, ymax] coordinates between 0 and 1, plus your "
             "confidence between 0 and 1. Respond only with the requested JSON."
         )
-        response = self._generate_content(
-            [prompt, image_part],
-            config=GEMINI_DOOR_LOCATION_CONFIG,
+        try:
+            # Answers are not deterministic: retry when no usable box comes back.
+            for _ in range(self._DOOR_LOCATION_ATTEMPTS):
+                response = self._generate_content(
+                    [prompt, video_part],
+                    config=GEMINI_DOOR_LOCATION_CONFIG,
+                )
+                location = parse_gemini_door_location(response)
+                if location is not None:
+                    return location
+            return None
+        finally:
+            cleanup()
+
+    def _video_file_part(self, video_path: str) -> tuple[Any, Callable[[], None]]:
+        """Build a video part from an existing file (inline if small, else uploaded).
+
+        No fps metadata is set: Gemini samples the video at its default rate.
+        """
+        path = Path(video_path)
+        if path.stat().st_size <= self._inline_video_max_bytes:
+            return (
+                genai_types.Part(
+                    inline_data=genai_types.Blob(
+                        data=path.read_bytes(),
+                        mime_type=VIDEO_MIME_TYPE,
+                    ),
+                ),
+                _no_cleanup_required,
+            )
+        try:
+            uploaded_file = self._client.files.upload(file=str(path))
+            uploaded_file = self._wait_for_uploaded_file(uploaded_file)
+        except Exception as exc:
+            raise RuntimeError(f"Gemini video upload failed: {exc}") from exc
+        file_uri = getattr(uploaded_file, "uri", None)
+        if not isinstance(file_uri, str) or not file_uri.strip():
+            raise RuntimeError("Gemini uploaded video did not return a valid file URI")
+        mime_type = getattr(uploaded_file, "mime_type", None) or VIDEO_MIME_TYPE
+        return (
+            genai_types.Part(
+                file_data=genai_types.FileData(file_uri=file_uri, mime_type=mime_type)
+            ),
+            lambda: self._delete_uploaded_file(uploaded_file),
         )
-        return parse_gemini_door_location(response)
 
     def _build_request_payload(
         self,
@@ -424,14 +472,44 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
         *,
         config: dict[str, Any] = GEMINI_GENERATION_CONFIG,
     ) -> Any:
-        try:
-            return self._client.models.generate_content(
-                model=self._model,
-                contents=payload,
-                config=config,
-            )
-        except Exception as exc:
-            raise RuntimeError(f"Gemini API request failed: {exc}") from exc
+        for attempt in range(self._UNAVAILABLE_ATTEMPTS):
+            try:
+                return self._client.models.generate_content(
+                    model=self._model,
+                    contents=payload,
+                    config=config,
+                )
+            except Exception as exc:
+                unavailable = (
+                    genai_errors is not None
+                    and isinstance(exc, genai_errors.APIError)
+                    and exc.code == 503
+                )
+                if not unavailable or attempt == self._UNAVAILABLE_ATTEMPTS - 1:
+                    suffix = (
+                        f" after {self._UNAVAILABLE_ATTEMPTS} attempts"
+                        if unavailable
+                        else ""
+                    )
+                    advice = (
+                        " Try again later or configure a local entrance area."
+                        if unavailable
+                        else ""
+                    )
+                    raise RuntimeError(
+                        f"Gemini API request failed{suffix}: {exc}.{advice}"
+                    ) from exc
+                delay = 2 ** (attempt + 1)
+                message = (
+                    f"Gemini API unavailable (503); retrying in {delay}s "
+                    f"(attempt {attempt + 2}/{self._UNAVAILABLE_ATTEMPTS})."
+                )
+                if self._logger is not None:
+                    self._logger.warning(message, console=True)
+                else:
+                    logging.getLogger(__name__).warning(message)
+                time.sleep(delay)
+        raise RuntimeError("Gemini API request could not be attempted")
 
     def close(self) -> None:
         """Close the underlying Gemini client when the SDK exposes close()."""

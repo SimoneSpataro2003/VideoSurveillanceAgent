@@ -146,8 +146,27 @@ def test_repeated_anomalies_are_logged_once_per_entity_type_episode() -> None:
 
     assert len(logger.anomalies) == 1
     assert len(logger.potential_anomalies) == 1
+    assert "entity 1" in logger.anomalies[0]
+    assert "entity 1" in logger.potential_anomalies[0]
 
     agent._handle_reasoning_result(
         ReasoningResult((Anomaly("1", 200, 200, "suspicious_tool"),), ())
     )
     assert len(logger.anomalies) == 2
+
+
+def test_distinct_entities_with_same_anomaly_are_identifiable() -> None:
+    agent, _, logger = build_agent(frames=[], results=[])
+    agent._handle_reasoning_result(
+        ReasoningResult(
+            (
+                Anomaly("1", 80, 80, "break_in_attempt"),
+                Anomaly("2", 81, 81, "break_in_attempt"),
+            ),
+            (),
+        )
+    )
+
+    assert len(logger.anomalies) == 2
+    assert "entity 1" in logger.anomalies[0]
+    assert "entity 2" in logger.anomalies[1]

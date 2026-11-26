@@ -50,7 +50,9 @@ associated with a detected person. Object-only detections must fall within the
 upper region of the person's box; semantic detections such as "person wearing a
 hood" are matched to the overlapping person box. The covering is represented by
 the person's box in diagnostic video, not by an additional overlapping object
-box.
+box. A semantic person detection that is mostly contained in a much larger
+detected person box is discarded as a fragment rather than treated as evidence
+of a face covering.
 
 ---
 
@@ -84,10 +86,16 @@ Represents the spatial relation between an object and a region.
 - `ObjectID`: object identifier
 
 Semantics:
-the object is considered inside the region if the **centroid of its bounding box** falls within the region.
+for persons and suspicious tools, the object is considered in the region if its **bounding box overlaps the region** with a positive area, even slightly.
 
-> [!WARNING]
-> This relation is based on a geometrical approximation. Since it relies only on the bounding box centroid, it may produce misclassifications in some cases, especially when the object is only partially inside a region, when regions overlap, or when perspective distortion affects the image.
+---
+
+### `has_posture(PersonID, Posture)`
+
+Estimated by YOLO-Pose, once per frame, only for people in an entrance area
+with enough confidence and size.
+
+- `Posture`: `upright`, `leaning_forward` (torso tilted from 25 to less than 75 degrees), `crouched`, `lying` (torso tilted at least 75 degrees), `unknown`
 
 ---
 

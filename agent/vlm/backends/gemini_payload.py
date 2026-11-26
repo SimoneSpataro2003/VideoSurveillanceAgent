@@ -114,15 +114,15 @@ def parse_gemini_door_location(
             f"Gemini door-location bbox exceeds frame bounds: {coordinates}"
         )
 
+    if xmin > xmax or ymin > ymax:
+        raise RuntimeError(f"Gemini door-location bbox is inverted: {coordinates}")
+
     xmin, ymin, xmax, ymax = (
         min(1.0, max(0.0, coordinate)) for coordinate in coordinates
     )
+    # A box lying entirely on the frame edge (e.g. 1,1,1,1) carries no information.
     if xmin >= xmax or ymin >= ymax:
-        raise RuntimeError(
-            "Gemini door-location bbox has no visible area after clipping "
-            f"to frame bounds: raw={coordinates}, "
-            f"clipped={(xmin, ymin, xmax, ymax)}"
-        )
+        return None
 
     return xmin, ymin, xmax, ymax, confidence
 

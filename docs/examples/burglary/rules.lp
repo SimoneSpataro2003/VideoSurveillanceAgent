@@ -1,23 +1,85 @@
 % =========================================================
-% Thief Example - Generic Neuro-Symbolic Logic (DP-SR / ASP)
+% Burglary scenario (DP-SR / ASP)
+% Perception detects ONLY the classes declared in this file.
 % =========================================================
 
-% 1. Aree e Presenza
-#temp in_door_roi(ObjectID) :- in_area(AreaID, ObjectID), area(AreaID, entrance_zone).
-#temp person_at_door(ID) :- object(ID, person, X, Y), in_door_roi(ID).
+% --- Detectable vocabulary ---------------------------------
 
-% 2. LIVELLO 1: ANOMALIA CONFERMATA (Alto Rischio / Ladro Certo)
-#temp anomaly(ID, break_in_attempt, @now) :- person_at_door(ID), threat_object(ObjID).
+% Door types used to locate the entrance area (first frame; Gemini only as fallback).
+door_class(door).
+door_class(entrance).
+door_class(front_door).
+door_class(doorway).
 
-% 3. LIVELLO 2: ANOMALIA POTENZIALE (Medio Rischio / Postura Dubbia)
-#temp candidate_anomaly(ID, posture_anomaly, suspicious_posture, @now) :- person_at_door(ID), has_posture(ID, crouched), not anomaly(ID, break_in_attempt, @now).
+% Masks that cover the face.
+face_covering_class(mask).
+face_covering_class(face_mask).
+face_covering_class(balaclava).
+face_covering_class(ski_mask).
+face_covering_person_prompt("person wearing a mask", mask).
+face_covering_person_prompt("person wearing a face mask", face_mask).
+face_covering_person_prompt("person wearing a balaclava", balaclava).
+face_covering_person_prompt("person wearing a ski mask", ski_mask).
 
-% 4. LIVELLO 3: ACCESSO NORMALE (Basso Rischio / Proprietario o Studente)
-#temp normal_access(ID, @now) :- person_at_door(ID), not anomaly(ID, break_in_attempt, @now), not candidate_anomaly(ID, posture_anomaly, suspicious_posture, @now).
+% Suspicious tools. Bags are intentionally not handled in this scenario.
+suspicious_tool_class(crowbar).
+suspicious_tool_class(knife).
+suspicious_tool_class(hammer).
+suspicious_tool_class(screwdriver).
+suspicious_tool_class(bolt_cutter).
+suspicious_tool_class(pipe).
+suspicious_tool_class(metal_pipe).
+suspicious_tool_class(tube).
+suspicious_tool_class(iron_bar).
+suspicious_tool_class(metal_rod).
+suspicious_tool_class(pry_bar).
+firearm_class(weapon).
+firearm_class(gun).
+firearm_class(firearm).
+specific_firearm_class(pistol).
+specific_firearm_class(handgun).
+specific_firearm_class(revolver).
+specific_firearm_class(shotgun).
+specific_firearm_class(rifle).
+suspicious_tool_class(Class) :- firearm_class(Class).
+suspicious_tool_class(Class) :- specific_firearm_class(Class).
 
-% Segnali aggiuntivi di intrusione nello scenario burglary.
-anomaly(ID, restricted_area_entry, @now) :- object(ID, person, _, _), in_area(AreaID, ID), area(AreaID, restricted), not in_area(AreaID, ID) at least 1 in {1}.
+% Postures estimated by YOLO-Pose that count as suspicious.
+% Torso tilt of at least 25 degrees is leaning_forward or lying.
+suspicious_posture_class(leaning_forward).
+suspicious_posture_class(lying).
+suspicious_posture_class(crouched).
 
-candidate_anomaly(ID, entrance_loitering, "Person remains in an entrance area", Start, @now) :- object(ID, person, _, _), in_area(AreaID, ID) at least 2 in {1, 2}, in_area(AreaID, ID), area(AreaID, entrance), Start = @now - 2.
+% --- Evidence ----------------------------------------------
 
-candidate_anomaly(ID, suspicious_crouching, "Person is crouching in an entrance area", @now) :- object(ID, person, _, _), in_area(AreaID, ID), area(AreaID, entrance), has_posture(ID, crouched).
+% A person whose bounding box overlaps, even slightly, the door bounding box.
+#temp person_at_door(P) :- object(P, person, _, _), in_area(A, P), area(A, entrance_zone).
+
+#temp suspicious_tool(T) :- threat_object(T), object(T, Class, _, _), suspicious_tool_class(Class).
+
+% A suspicious tool inside the door bounding box and inside the person bounding box.
+#temp tool_at_door(T) :- suspicious_tool(T), in_area(A, T), area(A, entrance_zone).
+#temp person_with_tool_at_door(P) :- person_at_door(P), person_tool_overlap(P, T), tool_at_door(T).
+
+% A person at the door with a suspicious posture.
+#temp suspicious_posture_at_door(P) :- person_at_door(P), has_posture(P, Posture), suspicious_posture_class(Posture).
+
+% --- Thief identification ----------------------------------
+
+% Evidence 1: a suspicious tool shared by the person and the door.
+#temp thief_evidence(P) :- person_with_tool_at_door(P).
+
+% Evidence 2: a suspicious posture at the door is enough on its own.
+#temp thief_evidence(P) :- suspicious_posture_at_door(P).
+
+% Evidence 3: a person wearing a mask at the door.
+#temp thief_evidence(P) :- person_at_door(P), wearing_face_covering(P, Class), face_covering_class(Class).
+
+% Once identified, a person stays the thief for the rest of the video.
+thief(P) :- thief_evidence(P).
+thief(P) :- thief(P) at least 1 in {1}.
+
+anomaly(P, break_in_attempt, @now) :- thief(P).
+
+% Unknown posture at the entrance is a potential anomaly, not proof of theft.
+#temp candidate_anomaly(P, unknown_posture, "Person at entrance has an unknown posture", @now) :- person_at_door(P), has_posture(P, unknown).

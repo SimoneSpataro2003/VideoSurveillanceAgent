@@ -35,6 +35,8 @@ class Agent:
         self.visual_language_model = visual_language_model
 
         self._logged_event_end_frames: dict[tuple[str, str, str], int] = {}
+        self._confirmed_frames: dict[str, set[int]] = {}
+        self._potential_frames: dict[str, set[int]] = {}
 
     def run(self) -> None:
         self._logger.info("Agent started", console=True)
@@ -63,9 +65,14 @@ class Agent:
             for pending in self.reasoner.drain():
                 self._handle_reasoning_result(pending)
 
-            # Va a capo solo quando il video termina regolarmente
-            sys.stdout.write("\n")
-            sys.stdout.flush()
+            # Cancella l'ultima riga di stato della percezione a fine video
+            if sys.stdout.isatty():
+                sys.stdout.write("\r\033[2K")
+                sys.stdout.flush()
+
+            write_debug_video = getattr(self.perception, "write_debug_video", None)
+            if write_debug_video is not None:
+                write_debug_video(self._confirmed_frames, self._potential_frames)
 
         finally:
             self.visual_language_model.stop_accepting()
@@ -80,6 +87,9 @@ class Agent:
     ) -> None:
         # 1. ANOMALIA CONFERMATA (ROSSO)
         for anomaly in result.anomalies:
+            self._confirmed_frames.setdefault(str(anomaly.id), set()).update(
+                range(anomaly.start_frame_id, anomaly.end_frame_id + 1)
+            )
             signature = ("anomaly", str(anomaly.id), str(anomaly.type))
             if self._should_log_event(
                 signature,
@@ -89,12 +99,15 @@ class Agent:
                 sys.stdout.write("\r\033[K")
                 sys.stdout.flush()
                 self._logger.anomaly(
-                    format_anomaly(anomaly),
+                    format_anomaly(anomaly, self._fps),
                     console=True,
                 )
 
         # 2. ANOMALIA POTENZIALE (GIALLO)
         for candidate in result.candidate_anomalies:
+            self._potential_frames.setdefault(str(candidate.id), set()).update(
+                range(candidate.start_frame_id, candidate.end_frame_id + 1)
+            )
             signature = ("candidate", str(candidate.id), str(candidate.type))
             if self._should_log_event(
                 signature,
@@ -104,9 +117,13 @@ class Agent:
                 sys.stdout.write("\r\033[K")
                 sys.stdout.flush()
                 self._logger.potential_anomaly(
-                    format_candidate_anomaly(candidate),
+                    format_candidate_anomaly(candidate, self._fps),
                     console=True,
                 )
+
+    @property
+    def _fps(self) -> float:
+        return getattr(self.perception, "fps", 30.0)
 
     def _should_log_event(
         self,
@@ -115,7 +132,7 @@ class Agent:
         end_frame_id: int,
     ) -> bool:
         previous_end_frame_id = self._logged_event_end_frames.get(signature)
-        fps = getattr(self.perception, "fps", 30.0)
+        fps = self._fps
         event_gap_frames = max(1, round(fps * self._EVENT_LOG_GAP_SECONDS))
 
         if (

@@ -17,8 +17,32 @@ uv run python agent.py
 Quick start first asks which use case under `docs/examples` to run, then which
 MP4 video in that use case to analyze. A use case is a folder containing a
 `rules.lp` file and at least one MP4 video. Door detection and the optional
-Gemini door fallback are enabled only for the `burglary` scenario; other
-scenarios run without requiring an entrance area.
+Gemini door fallback (whole video) are enabled for a scenario only if its
+`rules.lp` declares `door_class(...)` facts (currently `burglary`).
+
+The objects perception can detect come exclusively from the selected scenario's
+`rules.lp` (`suspicious_tool_class`, `firearm_class`, `specific_firearm_class`,
+`face_covering_class`, `face_covering_person_prompt`, `door_class`,
+`detectable_class`); no class is hardcoded in the Python code.
+
+In the `burglary` scenario, a person wearing a detected mask whose bounding box
+overlaps the entrance is flagged as a `break_in_attempt`, alongside the existing
+tool and posture signals. This is a heuristic, not proof of theft: ordinary face
+masks can also trigger it. As with other signals, the person remains flagged for
+the rest of the video.
+At the entrance, a detected torso tilt of at least 25 degrees from vertical
+is suspicious, including poses classified as lying down; crouching is also a
+suspicious posture.
+An `unknown` posture for a person overlapping the entrance produces an
+`unknown_posture` potential anomaly, not a confirmed break-in. It lasts only
+while that condition is detected.
+
+If YOLO does not find the door, the agent first looks for a per-video areas
+file named `<video-stem>.areas.json` next to the
+video (e.g. `docs/examples/burglary/Burglary2.areas.json`), which overrides the
+scenario `areas.json`. Only if no such file exists is Gemini asked on the
+whole video. Polygons are in source-video pixels:
+`{"areas":[{"id":"door","type":"entrance_zone","polygon":[[x,y],...]}]}`.
 Enter the menu number at each prompt, or `q` to exit.
 
 Advanced options remain available, for example `--frame-skip 3` to reduce YOLO
@@ -27,8 +51,10 @@ without the prompt. Run
 `uv run python agent.py --help` to see all options.
 
 The only anomaly-analysis visual output is the annotated video at
-`outputs/video/<video-name>.mp4`. It contains tracking boxes and the entrance
-area, and includes every source frame; when frame skipping is enabled, it marks
+`outputs/video/<video-name>.mp4`. It is rendered after reasoning ends, so boxes
+are red from the frames of a confirmed anomaly (the thief stays red) and yellow
+for candidate anomalies. It is not created if the door cannot be found. It
+contains tracking boxes and the entrance area, and includes every source frame; when frame skipping is enabled, it marks
 frames where detections and facts are reused instead of recomputed. No anomaly
 snapshot images are generated.
 
@@ -43,11 +69,21 @@ person boxes. Raw suspicious-tool detections are retained when the tracker has
 not yet confirmed a new track, subject to the same class-specific thresholds.
 Bounding boxes are mapped back to the original video dimensions.
 
+Face-covering objects and person descriptions implying a face covering must
+reach a confidence of at least 0.50 before they can produce a
+`wearing_face_covering` fact. This stricter threshold reduces false positives
+but can miss real coverings. Anomaly logs include the tracked entity ID:
+repeated events of the same type for the same entity are grouped when separated
+by at most five seconds, while events involving distinct entities remain visible.
+
 If YOLO-World cannot detect a door in the first analyzed frame, the agent can
 ask Gemini to locate it as a one-time fallback. Set `GOOGLE_API_KEY` or
 `GEMINI_API_KEY` to enable this; Gemini is not initialized unless the fallback
-is needed, and its client is closed immediately after that single request.
-Only that still frame is sent to Google. Gemini is not used to analyze anomaly
+is needed, and its client is closed after the fallback. It can request up to three
+responses when no usable door box is returned. If Gemini responds with
+HTTP 503, the request is retried up to two times, after 2 and 4 seconds; if it
+remains unavailable, the error is reported. The whole input video is sent to
+Google for this fallback and may be sent again on retry. Gemini is not used to analyze anomaly
 clips; VLM anomaly validation is disabled. For strict local-only
 processing, do not configure a Gemini key and provide `areas.json` if YOLO
 cannot find the door. The returned box is accepted only when its confidence is

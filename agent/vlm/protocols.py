@@ -25,9 +25,9 @@ class DoorLocator(Protocol):
 
     def locate_door(
         self,
-        frame: np.ndarray,
+        video_path: str,
     ) -> tuple[float, float, float, float, float] | None:
-        """Return normalized xyxy coordinates and confidence, if a door is found."""
+        """Analyze the whole video; return normalized xyxy and confidence, if found."""
         ...
 
 

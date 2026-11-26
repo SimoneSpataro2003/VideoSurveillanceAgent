@@ -64,6 +64,7 @@ class ClassifierFactoryTests(unittest.TestCase):
             api_key="key",
             model="gemini-model",
             input_mode="frames",
+            logger=None,
         )
 
     def test_missing_gemini_key_uses_disabled_classifier(self) -> None:
