@@ -16,6 +16,7 @@ _PROMPT_FACT = re.compile(
 _FIREARM_CONFIDENCE_FACT = re.compile(
     r"^\s*firearm_min_confidence_percent\(\s*(\d+)\s*\)\s*\."
 )
+_FIREARMS_ONLY_FACT = re.compile(r"^\s*firearms_only\s*\.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +29,7 @@ class ScenarioVocabulary:
       firearm_class(Class).            suspicious tool treated as a firearm
       specific_firearm_class(Class).   firearm detected with a stricter model score
       firearm_min_confidence_percent(N). minimum firearm confidence from 0 to 100
+      firearms_only.                   detect and annotate firearms only
       face_covering_class(Class).      object worn on the face
       door_class(Class).               object used to locate the door area
       suspicious_posture_class(Posture).
@@ -44,6 +46,7 @@ class ScenarioVocabulary:
     firearms: frozenset[str] = frozenset()
     specific_firearms: frozenset[str] = frozenset()
     firearm_min_confidence: float | None = None
+    firearms_only: bool = False
     face_coverings: frozenset[str] = frozenset()
     doors: frozenset[str] = frozenset()
     suspicious_postures: frozenset[str] = frozenset()
@@ -58,8 +61,12 @@ class ScenarioVocabulary:
         classes: dict[str, set[str]] = {}
         prompts: list[tuple[str, str]] = []
         firearm_min_confidence = None
+        firearms_only = False
         for raw_line in text.splitlines():
             line = raw_line.split("%", 1)[0]
+            if _FIREARMS_ONLY_FACT.match(line):
+                firearms_only = True
+                continue
             confidence_match = _FIREARM_CONFIDENCE_FACT.match(line)
             if confidence_match:
                 confidence_percent = int(confidence_match.group(1))
@@ -89,6 +96,7 @@ class ScenarioVocabulary:
             firearms=frozenset(firearms),
             specific_firearms=frozenset(specific),
             firearm_min_confidence=firearm_min_confidence,
+            firearms_only=firearms_only,
             face_coverings=frozenset(classes.get("face_covering_class", set())),
             doors=frozenset(classes.get("door_class", set())),
             suspicious_postures=frozenset(

@@ -36,6 +36,7 @@ def test_vocabulary_is_read_from_declared_facts_and_ignores_comments() -> None:
 def test_burglary_declares_doors_but_no_bags_and_robbery_has_no_doors() -> None:
     burglary = ScenarioVocabulary.from_rules_file(EXAMPLES / "burglary" / "rules.lp")
     robbery = ScenarioVocabulary.from_rules_file(EXAMPLES / "robbery" / "rules.lp")
+    guns = ScenarioVocabulary.from_rules_file(EXAMPLES / "guns" / "rules.lp")
 
     assert {"door", "doorway"} <= burglary.doors
     assert not any("bag" in name for name in burglary.suspicious_tools)
@@ -46,6 +47,17 @@ def test_burglary_declares_doors_but_no_bags_and_robbery_has_no_doors() -> None:
     assert not robbery.doors
     assert burglary.firearm_min_confidence is None
     assert robbery.firearm_min_confidence == 0.02
+    assert guns.firearm_min_confidence == 0.10
+    assert guns.firearms_only
+    assert guns.firearms == {
+        "firearm",
+        "gun",
+        "handgun",
+        "pistol",
+        "revolver",
+        "rifle",
+        "shotgun",
+    }
     assert robbery.face_covering_for_person_prompt("person_with_face_covered") is None
     assert (
         robbery.face_covering_for_person_prompt("person_wearing_a_face_covering")

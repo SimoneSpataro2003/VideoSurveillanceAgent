@@ -110,7 +110,11 @@ class Perception:
             self._model = YOLOWorld("yolov8s-worldv2.pt")
 
         # I prompt provengono esclusivamente dal rules.lp dello scenario
-        prompts = ["person"] + self._vocabulary.prompts
+        prompts = (
+            self._vocabulary.prompts
+            if self._vocabulary.firearms_only
+            else ["person"] + self._vocabulary.prompts
+        )
         self._model.set_classes(prompts)
         self._class_names = getattr(self._model, "names", {})
         self._raw_detection_candidates: list[tuple[list[float], int, float]] = []
@@ -315,6 +319,12 @@ class Perception:
             cls_list = [cls_list[i] for i in kept_duplicates]
             confidences = [confidences[i] for i in kept_duplicates]
             raw_entity_ids = [raw_entity_ids[i] for i in kept_duplicates]
+        if self._vocabulary.firearms_only:
+            kept = self._deduplicate_firearms(xyxy_list, cls_list, confidences)
+            xyxy_list = [xyxy_list[i] for i in kept]
+            cls_list = [cls_list[i] for i in kept]
+            confidences = [confidences[i] for i in kept]
+            raw_entity_ids = [raw_entity_ids[i] for i in kept]
         matched_entity_ids: set[int] = set()
         # Larger person boxes claim their IDs first so partial fragments cannot steal them.
         assignment_order = sorted(
@@ -444,6 +454,11 @@ class Perception:
             for local_index, (xyxy, cls_id) in enumerate(zip(xyxy_list, cls_list), start=1):
                 class_name = sanitize_atom(self._resolve_class_name(int(cls_id)))
                 if class_name in self._vocabulary.doors:
+                    continue
+                if (
+                    self._vocabulary.firearms_only
+                    and class_name not in self._vocabulary.firearms
+                ):
                     continue
 
                 x1, y1, x2, y2 = [float(v) for v in xyxy]
@@ -575,7 +590,11 @@ class Perception:
                 )
                 if (
                     (class_name == existing_class or same_tool_group)
-                    and self._box_iou(source_box, existing_box) >= 0.5
+                    and (
+                        self._firearm_boxes_duplicate(source_box, existing_box)
+                        if self._vocabulary.firearms_only and same_tool_group
+                        else self._box_iou(source_box, existing_box) >= 0.5
+                    )
                 ):
                     duplicate = True
                     break
@@ -1051,6 +1070,38 @@ class Perception:
             return None
         return [i for i in range(len(xyxy_list)) if i not in dropped]
 
+    def _deduplicate_firearms(
+        self,
+        boxes: list[list[float]],
+        classes: list[float],
+        confidences: list[float],
+    ) -> list[int]:
+        kept: list[int] = []
+        for index in sorted(range(len(boxes)), key=lambda i: -confidences[i]):
+            class_name = sanitize_atom(self._resolve_class_name(int(classes[index])))
+            if class_name in self._vocabulary.firearms and any(
+                sanitize_atom(self._resolve_class_name(int(classes[other])))
+                in self._vocabulary.firearms
+                and self._firearm_boxes_duplicate(boxes[index], boxes[other])
+                for other in kept
+            ):
+                continue
+            kept.append(index)
+        return sorted(kept)
+
+    @classmethod
+    def _firearm_boxes_duplicate(cls, first: list[float], second: list[float]) -> bool:
+        if cls._box_iou(first, second) >= 0.5:
+            return True
+        intersection = max(min(first[2], second[2]) - max(first[0], second[0]), 0.0) * max(
+            min(first[3], second[3]) - max(first[1], second[1]), 0.0
+        )
+        smaller_area = min(
+            max(first[2] - first[0], 0.0) * max(first[3] - first[1], 0.0),
+            max(second[2] - second[0], 0.0) * max(second[3] - second[1], 0.0),
+        )
+        return smaller_area > 0 and intersection / smaller_area >= 0.8
+
     @staticmethod
     def _box_iou(first: list[float], second: list[float]) -> float:
         intersection_width = max(min(first[2], second[2]) - max(first[0], second[0]), 0.0)
@@ -1150,6 +1201,10 @@ class Perception:
                     32.0,
                     min(box_diagonal * 0.35, box_diagonal * 0.1 * frames_since_seen),
                 )
+                if self._vocabulary.firearms_only and class_group == "firearm":
+                    max_distance = max(
+                        max_distance, min(128.0, 64.0 + 8.0 * (frames_since_seen - 1))
+                    )
                 overlap = self._box_iou(xyxy, previous_box)
                 inter = max(min(xyxy[2], previous_box[2]) - max(xyxy[0], previous_box[0]), 0.0) * max(
                     min(xyxy[3], previous_box[3]) - max(xyxy[1], previous_box[1]), 0.0
@@ -1209,7 +1264,9 @@ class Perception:
         inference_skipped: bool,
         confirmed_ids: set[str],
         potential_ids: set[str],
+        estimated_ids: set[str] | None = None,
     ) -> np.ndarray:
+        estimated_ids = estimated_ids or set()
         annotated = frame.copy()
         in_area_ids: set[str] = set()
         postures: dict[str, str] = {}
@@ -1251,6 +1308,11 @@ class Perception:
                 else index
             )
             object_key = str(object_id)
+            if (
+                self._vocabulary.firearms_only
+                and class_name not in self._vocabulary.firearms
+            ):
+                continue
             if class_name in self._vocabulary.face_coverings:
                 continue
             if self._face_covering_class_for_person_prompt(class_name) is not None:
@@ -1273,8 +1335,12 @@ class Perception:
 
             x1, y1, x2, y2 = (int(round(value)) for value in xyxy)
             cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
-            label = f"{class_name} id={object_id} conf={confidence:.2f}"
-            if inference_skipped:
+            label = (
+                f"{class_name} id={object_id} estimated"
+                if object_key in estimated_ids
+                else f"{class_name} id={object_id} conf={confidence:.2f}"
+            )
+            if inference_skipped and object_key not in estimated_ids:
                 label += " cached"
             if object_key in postures:
                 label += f" {postures[object_key]}"
@@ -1299,6 +1365,11 @@ class Perception:
                 if len(args) != 4:
                     continue
                 object_id, class_name, x_value, y_value = args
+                if (
+                    self._vocabulary.firearms_only
+                    and class_name not in self._vocabulary.firearms
+                ):
+                    continue
                 try:
                     center = (int(x_value), int(y_value))
                 except ValueError:
@@ -1342,11 +1413,37 @@ class Perception:
                 for fact in facts
             )
             detection_count = sum(fact.startswith("object(") for fact in facts)
-        lines = [
-            (
+        if self._vocabulary.firearms_only:
+            if inference_skipped:
+                detection_count = 0
+                for fact in facts:
+                    if not fact.startswith("object(") or not fact.endswith(")"):
+                        continue
+                    object_fields = fact[len("object(") : -1].split(",", maxsplit=3)
+                    if (
+                        len(object_fields) == 4
+                        and object_fields[1] in self._vocabulary.firearms
+                    ):
+                        detection_count += 1
+            else:
+                detection_count = sum(
+                    sanitize_atom(self._resolve_class_name(int(class_id)))
+                    in self._vocabulary.firearms
+                    and str(int(track_id)) not in estimated_ids
+                    for class_id, track_id in zip(cls_list, track_ids)
+                )
+            frame_summary = (
                 f"frame={frame_id} time={frame_id / self._fps:.2f}s "
-                f"{inference_label} detections={detection_count} persons={person_count}"
-            ),
+                f"{inference_label} firearms={detection_count}"
+            )
+        else:
+            frame_summary = (
+                f"frame={frame_id} time={frame_id / self._fps:.2f}s "
+                f"{inference_label} detections={detection_count} "
+                f"persons={person_count}"
+            )
+        lines = [
+            frame_summary,
             *facts,
         ]
         if not facts:
@@ -1376,6 +1473,39 @@ class Perception:
 
         return annotated
 
+    def _interpolate_firearm_boxes(
+        self, confirmed_frames: dict[str, set[int]]
+    ) -> dict[int, list[tuple[list[float], float, float, int]]]:
+        max_gap = int(self._fps * 0.2)
+        previous: dict[int, tuple[int, list[float]]] = {}
+        estimated: dict[int, list[tuple[list[float], float, float, int]]] = {}
+        for frame_id, boxes, classes, confidences, ids, _, _, skipped in self._debug_records:
+            if skipped:
+                continue
+            for xyxy, class_id, confidence, raw_id in zip(boxes, classes, confidences, ids):
+                entity_id = int(raw_id)
+                if sanitize_atom(self._resolve_class_name(int(class_id))) not in self._vocabulary.firearms:
+                    continue
+                if frame_id not in confirmed_frames.get(str(entity_id), set()):
+                    previous.pop(entity_id, None)
+                    continue
+                old = previous.get(entity_id)
+                if old is not None:
+                    old_frame, old_box = old
+                    gap = frame_id - old_frame
+                    if 1 < gap <= max_gap + 1 and self._box_iou(old_box, xyxy) >= 0.15:
+                        for missing_frame in range(old_frame + 1, frame_id):
+                            fraction = (missing_frame - old_frame) / gap
+                            interpolated = [
+                                start + fraction * (end - start)
+                                for start, end in zip(old_box, xyxy)
+                            ]
+                            estimated.setdefault(missing_frame, []).append(
+                                (interpolated, class_id, confidence, entity_id)
+                            )
+                previous[entity_id] = (frame_id, xyxy)
+        return estimated
+
     def write_debug_video(
         self,
         confirmed_frames: dict[str, set[int]],
@@ -1390,6 +1520,11 @@ class Perception:
         if self._debug_video_path is None or not self._debug_records:
             return None
 
+        estimates = (
+            self._interpolate_firearm_boxes(confirmed_frames)
+            if self._vocabulary.firearms_only
+            else {}
+        )
         capture = cv2.VideoCapture(self._video_path)
         if not capture.isOpened():
             raise RuntimeError(f"OpenCV cannot reopen video: {self._video_path}")
@@ -1406,8 +1541,23 @@ class Perception:
                 potential = {
                     key for key, frames in potential_frames.items() if frame_id in frames
                 }
+                estimated_ids: set[str] = set()
+                if frame_id in estimates:
+                    record = list(record)
+                    for index in (1, 2, 3, 4):
+                        record[index] = list(record[index])
+                    existing_ids = {int(entity_id) for entity_id in record[4]}
+                    for xyxy, class_id, confidence, entity_id in estimates[frame_id]:
+                        if entity_id in existing_ids:
+                            continue
+                        record[1].append(xyxy)
+                        record[2].append(class_id)
+                        record[3].append(confidence)
+                        record[4].append(entity_id)
+                        estimated_ids.add(str(entity_id))
+                    confirmed.update(estimated_ids)
                 annotated = self._render_debug_frame(
-                    frame, *record, confirmed, potential
+                    frame, *record, confirmed, potential, estimated_ids
                 )
                 if writer is None:
                     self._debug_video_path.parent.mkdir(parents=True, exist_ok=True)

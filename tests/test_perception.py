@@ -19,6 +19,9 @@ ROBBERY_RULES = Path(__file__).resolve().parents[1] / "docs/examples/robbery/rul
 BURGLARY_RULES = (
     Path(__file__).resolve().parents[1] / "docs/examples/burglary/rules.lp"
 )
+GUNS_RULES = (
+    Path(__file__).resolve().parents[1] / "docs/examples/guns/rules.lp"
+)
 TEST_VOCABULARY = ScenarioVocabulary.from_rules_text(
     ROBBERY_RULES.read_text(encoding="utf-8") + "\ndoor_class(door).\ndoor_class(doorway).\n"
 )
@@ -644,6 +647,142 @@ class TestPerceptionPipeline:
             firearm_min_confidence=0.003,
             generic_firearm_min_confidence=0.04,
         ) == 0.30
+
+    def test_guns_requires_at_least_ten_percent_firearm_confidence(self):
+        perception = Perception.__new__(Perception)
+        perception._vocabulary = ScenarioVocabulary.from_rules_file(GUNS_RULES)
+
+        for class_name in ("firearm", "gun", "handgun", "pistol"):
+            assert perception._confidence_threshold_for_class(
+                class_name,
+                detection_min_confidence=0.08,
+                firearm_min_confidence=0.015,
+                generic_firearm_min_confidence=0.05,
+            ) == 0.10
+
+    def test_guns_filters_firearms_below_its_confidence_threshold(self):
+        perception = make_perception(
+            detections=[
+                ([100, 100, 150, 150], 0.099, 1, 1),
+                ([300, 100, 350, 150], 0.10, 2, 1),
+            ],
+        )
+        perception._door_detection_enabled = False
+        perception._manual_areas = []
+        perception._vocabulary = ScenarioVocabulary.from_rules_file(GUNS_RULES)
+        perception._class_names = {0: "person", 1: "handgun"}
+
+        with redirect_stdout(io.StringIO()):
+            frame = perception.next_frame()
+
+        assert sum(fact.startswith("threat_object(") for fact in frame.facts) == 1
+        assert "object(1,handgun,325,125)" in frame.facts
+
+    def test_guns_deduplicates_overlapping_labels_but_keeps_distinct_firearms(self):
+        perception = make_perception(
+            detections=[
+                ([110, 110, 130, 130], 0.2, 1, 0),
+                ([102, 102, 152, 152], 0.4, 2, 1),
+                ([300, 100, 350, 150], 0.3, 3, 1),
+            ],
+        )
+        perception._door_detection_enabled = False
+        perception._manual_areas = []
+        perception._vocabulary = ScenarioVocabulary.from_rules_file(GUNS_RULES)
+        perception._class_names = {0: "gun", 1: "handgun"}
+        perception._raw_detection_candidates = [
+            ([110, 110, 130, 130], 0, 0.2),
+        ]
+
+        with redirect_stdout(io.StringIO()):
+            frame = perception.next_frame()
+
+        assert sum(fact.startswith("threat_object(") for fact in frame.facts) == 2
+        assert "object(1,handgun,127,127)" in frame.facts
+        assert "object(2,handgun,325,125)" in frame.facts
+
+    def test_guns_reidentifies_fast_firearm_without_merging_simultaneous_objects(self):
+        perception = make_perception(detections=[])
+        perception._vocabulary = ScenarioVocabulary.from_rules_file(GUNS_RULES)
+        first = perception._normalize_entity_id(
+            "gun", None, [100, 100, 120, 120], 0, set()
+        )
+        matched = set()
+        moved = perception._normalize_entity_id(
+            "handgun", None, [150, 100, 170, 120], 1, matched
+        )
+        second = perception._normalize_entity_id(
+            "gun", None, [180, 100, 200, 120], 1, matched
+        )
+
+        assert moved == first
+        assert second != first
+
+    def test_guns_interpolates_only_short_confirmed_overlapping_gaps(self):
+        perception = make_perception(detections=[])
+        perception._vocabulary = ScenarioVocabulary.from_rules_file(GUNS_RULES)
+        perception._class_names = {0: "gun"}
+
+        def record(frame_id, box):
+            return (frame_id, [box], [0], [0.2], [1], [], (), False)
+
+        perception._debug_records = [
+            record(0, [100, 100, 150, 150]),
+            record(3, [106, 100, 156, 150]),
+            record(11, [110, 100, 160, 150]),
+            record(13, [400, 100, 450, 150]),
+            record(15, [402, 100, 452, 150]),
+        ]
+        estimates = perception._interpolate_firearm_boxes(
+            {"1": {0, 3, 11, 13}}
+        )
+
+        assert set(estimates) == {1, 2}
+        assert estimates[1][0][0] == [102, 100, 152, 150]
+        assert estimates[2][0][0] == [104, 100, 154, 150]
+
+        perception._debug_records = [
+            record(0, [100, 100, 150, 150]),
+            record(2, [102, 100, 152, 150]),
+            record(4, [104, 100, 154, 150]),
+        ]
+        assert perception._interpolate_firearm_boxes({"1": {0, 4}}) == {}
+        perception._fps = 4.0
+        perception._debug_records = [
+            record(0, [100, 100, 150, 150]),
+            record(2, [102, 100, 152, 150]),
+        ]
+        assert perception._interpolate_firearm_boxes({"1": {0, 2}}) == {}
+
+    def test_guns_video_labels_interpolated_boxes_without_adding_facts(self, tmp_path):
+        perception = make_perception(detections=[])
+        perception._vocabulary = ScenarioVocabulary.from_rules_file(GUNS_RULES)
+        perception._class_names = {0: "gun"}
+        perception._debug_video_path = tmp_path / "annotated.mp4"
+        perception._debug_records = [
+            (0, [[100, 100, 150, 150]], [0], [0.2], [1], [], ("object(1,gun,125,125)",), False),
+            (1, [], [], [], [], [], (), False),
+            (2, [[102, 100, 152, 150]], [0], [0.2], [1], [], ("object(1,gun,127,125)",), False),
+        ]
+        source = tmp_path / "source.mp4"
+        source_writer = cv2.VideoWriter(
+            str(source), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (640, 480)
+        )
+        for _ in range(3):
+            source_writer.write(np.zeros((480, 640, 3), dtype=np.uint8))
+        source_writer.release()
+        perception._video_path = str(source)
+        writer = mock.Mock()
+        writer.isOpened.return_value = True
+        with mock.patch("agent.vision.perception.cv2.VideoWriter", return_value=writer), \
+             mock.patch("agent.vision.perception.cv2.putText", wraps=cv2.putText) as text:
+            perception.write_debug_video({"1": {0, 2}}, {})
+
+        labels = [call.args[1] for call in text.call_args_list]
+        assert "gun id=1 estimated" in labels
+        assert "frame=1 time=0.03s fresh inference firearms=0" in labels
+        assert perception._debug_records[1][6] == ()
+        assert writer.write.call_count == 3
 
     def test_partial_suspicious_weapon_overlap_is_emitted(self):
         perception = make_perception(

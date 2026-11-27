@@ -52,19 +52,32 @@ without the prompt. Run
 
 The only anomaly-analysis visual output is the annotated video at
 `outputs/video/<video-name>.mp4`. It is rendered after reasoning ends, so boxes
-are red from the frames of a confirmed anomaly (the thief stays red) and yellow
-for candidate anomalies. It is not created if the door cannot be found. It
-contains tracking boxes and the entrance area, and includes every source frame; when frame skipping is enabled, it marks
-frames where detections and facts are reused instead of recomputed. No anomaly
-snapshot images are generated.
+are red from the frames of a confirmed anomaly and yellow for candidate
+anomalies. In the `guns` scenario, only firearm boxes are drawn and they
+turn red immediately when detected; people and candidate anomalies are not
+shown. Door-dependent scenarios do not create the video if the door cannot be
+found. It includes every source frame and scenario-specific area overlays; when
+frame skipping is enabled, it marks frames where detections and facts are reused
+instead of recomputed. No anomaly snapshot images are generated.
+The `guns` scenario uses a 10% minimum firearm confidence. Overlapping firearm
+tracked labels are merged by confidence, overlapping raw fallback detections
+are discarded, and fast nearby firearm detections are associated across frames
+to reduce duplicate boxes and entity IDs. This spatial association can confuse
+nearby weapons. For display
+only, gaps of up to 0.2 seconds between
+confirmed, overlapping boxes of the same tracked entity are interpolated and
+marked `estimated`; they do not create new reasoning facts or anomaly events.
+This threshold can increase false positives, and very blurry or small weapons
+may still be missed.
 
 YOLO inference runs on every frame by default.
 The perception pipeline removes dark letterbox borders before inference and
 selects an input size of 640, 960, or 1280 pixels based on the remaining frame
 resolution. Class-specific confidence thresholds also vary by input size;
 standard-object thresholds are 0.06, 0.07, and 0.08; specific firearm
-thresholds are 0.003, 0.02, and 0.02, while generic firearm labels use 0.05,
-0.08, and 0.08. Inference uses a stricter overlap threshold to reduce duplicate
+thresholds are 0.003, 0.015, and 0.015, while generic firearm labels use 0.04,
+0.05, and 0.05, before applying scenario-specific minimums. Inference uses a
+stricter overlap threshold to reduce duplicate
 person boxes. Raw suspicious-tool detections are retained when the tracker has
 not yet confirmed a new track, subject to the same class-specific thresholds.
 Bounding boxes are mapped back to the original video dimensions.
