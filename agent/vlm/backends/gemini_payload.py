@@ -56,6 +56,10 @@ GEMINI_DOOR_LOCATION_CONFIG = {
 }
 
 
+class InvalidGeminiDoorBox(RuntimeError):
+    """A door bounding box cannot be used without guessing its coordinates."""
+
+
 def parse_gemini_door_location(
     response_payload: Any,
 ) -> tuple[float, float, float, float, float] | None:
@@ -110,12 +114,14 @@ def parse_gemini_door_location(
         <= 1 + _DOOR_BBOX_COORDINATE_TOLERANCE
         for coordinate in coordinates
     ):
-        raise RuntimeError(
+        raise InvalidGeminiDoorBox(
             f"Gemini door-location bbox exceeds frame bounds: {coordinates}"
         )
 
     if xmin > xmax or ymin > ymax:
-        raise RuntimeError(f"Gemini door-location bbox is inverted: {coordinates}")
+        raise InvalidGeminiDoorBox(
+            f"Gemini door-location bbox is inverted: {coordinates}"
+        )
 
     xmin, ymin, xmax, ymax = (
         min(1.0, max(0.0, coordinate)) for coordinate in coordinates

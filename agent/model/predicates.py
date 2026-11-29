@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
-from .types import Anomaly, CandidateAnomaly, ReasoningResult
+from .types import Anomaly, CandidateAnomaly, ReasoningResult, TrackAssignment, _fact_args
 
 
 def get_facts(line: str) -> list[str]:
@@ -19,34 +20,77 @@ def get_facts(line: str) -> list[str]:
 
 
 def get_anomalies(line: str) -> list[Anomaly]:
+    return _anomalies(get_facts(line))
+
+
+def _anomalies(facts: list[str]) -> list[Anomaly]:
+    reasons = _event_reasons(facts, "anomaly_reason")
     return [
-        Anomaly.from_string(fact)
-        for fact in get_facts(line)
-        if fact.startswith("anomaly(")
+        replace(event, reasons=reasons.get((event.id, event.type), ()))
+        for event in (
+            Anomaly.from_string(fact)
+            for fact in facts if fact.startswith("anomaly(")
+        )
     ]
 
 
 def get_candidate_anomalies(line: str) -> list[CandidateAnomaly]:
+    return _candidate_anomalies(get_facts(line))
+
+
+def _candidate_anomalies(facts: list[str]) -> list[CandidateAnomaly]:
+    descriptions: dict[str, str] = {}
+    reasons = _event_reasons(facts, "candidate_reason")
+    for fact in facts:
+        if fact.startswith(("candidate_description(", "candidate_context(")):
+            args = _fact_args(fact)
+            if len(args) != 2:
+                raise ValueError(f"Invalid candidate_description fact: {fact}")
+            kind, description = args
+            if kind in descriptions and descriptions[kind] != description:
+                raise ValueError(f"Conflicting candidate descriptions for {kind}")
+            descriptions[kind] = description
     return [
-        CandidateAnomaly.from_string(fact)
-        for fact in get_facts(line)
-        if fact.startswith("candidate_anomaly(")
+        replace(event, reasons=reasons.get((event.id, event.type), ()))
+        for event in (
+            CandidateAnomaly.from_string(fact, descriptions)
+            for fact in facts if fact.startswith("candidate_anomaly(")
+        )
     ]
+
+
+def _event_reasons(facts: list[str], predicate: str) -> dict[tuple[str, str], tuple[str, ...]]:
+    grouped: dict[tuple[str, str], set[str]] = {}
+    for fact in facts:
+        if fact.startswith(f"{predicate}("):
+            args = _fact_args(fact)
+            if len(args) != 3 or not all(args):
+                raise ValueError(f"Invalid {predicate} fact: {fact}")
+            identifier, kind, reason = args
+            grouped.setdefault((identifier, kind), set()).add(reason)
+    return {key: tuple(sorted(values)) for key, values in grouped.items()}
 
 
 def parse_reasoning_result(line: str) -> ReasoningResult:
     facts = get_facts(line)
+    text = _extract_json_or_raw_text(line)
+    frame_id = None
+    if text.startswith("{"):
+        payload = json.loads(text)
+        timestamp = payload.get("timestamp")
+        if timestamp is not None:
+            if type(timestamp) not in (int, str) or not str(timestamp).isdigit():
+                raise ValueError(f"Invalid DP-SR timestamp: {timestamp!r}")
+            frame_id = int(timestamp)
     return ReasoningResult(
-        anomalies=[
-            Anomaly.from_string(fact)
+        anomalies=_anomalies(facts),
+        candidate_anomalies=_candidate_anomalies(facts),
+        track_assignments=[
+            TrackAssignment.from_string(fact)
             for fact in facts
-            if fact.startswith("anomaly(")
+            if fact.startswith("track_assignment(")
         ],
-        candidate_anomalies=[
-            CandidateAnomaly.from_string(fact)
-            for fact in facts
-            if fact.startswith("candidate_anomaly(")
-        ],
+        frame_id=frame_id,
     )
 
 

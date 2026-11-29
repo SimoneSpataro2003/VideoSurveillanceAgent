@@ -23,7 +23,7 @@ These predicates are generated automatically at each reasoning step.
 ### `object(ID, Class, X, Y)`
 Represents a detected object in the given frame.
 
-- `ID`: compact identifier normalized by perception for the current video
+- `ID`: identifier assigned by perception for the current video
 - `Class`: predicted object class
 - `X`, `Y`: coordinates of the center of the bounding box
 
@@ -45,9 +45,11 @@ coordinates, also encoded as integer thousandths of a pixel. Scenario rules
 can use these coordinates with `person_bbox/5` to derive whether a person
 overlaps the entrance.
 
-Perception maps detector tracking IDs to compact IDs and uses spatial continuity
-when the detector changes an ID for the same object. IDs start at `1` for each
-video and are not the detector's raw tracking IDs.
+Person IDs start at `1` for each video and are assigned sequentially, independently
+of other detections and poses. Other detection IDs use the `object_` prefix and
+pose IDs use the `pose_` prefix, preventing collisions. Person IDs follow the
+YOLO tracker when a track is confirmed; unconfirmed detections receive frame-local
+IDs. A lost track may receive a new ID.
 
 ---
 
@@ -103,19 +105,20 @@ for persons and suspicious tools, the object is considered in the region if its 
 
 ---
 
-### `has_posture(PersonID, Posture)`
+## Output predicates
 
-Estimated by YOLO-Pose, once per frame, only for people in an entrance area
-with enough confidence and size.
-
-- `Posture`: `upright`, `leaning_forward` (torso tilted from 25 to less than 75 degrees), `crouched`, `lying` (torso tilted at least 75 degrees), `unknown`
+These predicates are not provided as input.
+They must be **derived through user-defined ASP rules**.
 
 ---
 
-## Output predicates
+### `has_posture(PersonID, Posture)`
 
-These predicates are not provided as input.  
-They must be **derived through user-defined ASP rules**.
+In the official pipeline, Burglary rules derive this predicate from YOLO-Pose
+keypoints and pose-to-person box matching. A person at the entrance without a
+matched pose is also assigned `unknown`.
+
+- `Posture`: `upright`, `leaning_forward` (2D torso tilt from 30 to less than 75 degrees), `crouched`, `lying` (tilt of at least 75 degrees or an inverted torso), `unknown`
 
 ---
 

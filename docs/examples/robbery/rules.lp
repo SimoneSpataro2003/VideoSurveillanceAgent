@@ -1,5 +1,5 @@
-% Suspicious objects currently exclude all types of bags.
-firearm_min_confidence_percent(2).
+% Gli oggetti sospetti escludono attualmente tutti i tipi di borse.
+% Le impostazioni di percezione sono configurate separatamente in perception.json.
 suspicious_tool_class(knife).
 suspicious_tool_class(baseball_bat).
 suspicious_tool_class(crowbar).
@@ -18,7 +18,7 @@ specific_firearm_class(rifle).
 suspicious_tool_class(Class) :- firearm_class(Class).
 suspicious_tool_class(Class) :- specific_firearm_class(Class).
 
-% Firearms and melee weapons can identify a thief without a face covering.
+% Armi da fuoco e armi bianche possono identificare un ladro anche senza copertura del volto.
 weapon_class(Class) :- firearm_class(Class).
 weapon_class(Class) :- specific_firearm_class(Class).
 weapon_class(knife).
@@ -37,27 +37,25 @@ face_covering_class(motorcycle_helmet).
 face_covering_class(hood).
 face_covering_class(face_covering).
 
-% A person described as wearing a face covering also counts as that covering.
-face_covering_person_prompt("hooded person", hood).
-face_covering_person_prompt("person wearing a hood", hood).
-face_covering_person_prompt("person wearing a mask", mask).
-face_covering_person_prompt("person wearing a face mask", face_mask).
-face_covering_person_prompt("person wearing a balaclava", balaclava).
-face_covering_person_prompt("person wearing a ski mask", ski_mask).
-face_covering_person_prompt("person wearing a helmet", helmet).
-face_covering_person_prompt("person wearing a motorcycle helmet", motorcycle_helmet).
-face_covering_person_prompt("person wearing a face covering", face_covering).
+% Il centro della copertura nella regione della testa della persona costituisce una corrispondenza nello stesso frame.
+#temp wearing_face_covering(P, C) :- prompt_covering(P, C).
+#temp wearing_face_covering(P, C) :- person_bbox(P, X1, Y1, X2, Y2), face_bbox(_, C, FX1, FY1, FX2, FY2), X1 < X2, Y1 < Y2, FX1 < FX2, FY1 < FY2, 10*(FX1+FX2) >= 20*X1-2*(X2-X1), 10*(FX1+FX2) <= 20*X2+2*(X2-X1), 10*(FY1+FY2) >= 20*Y1-(Y2-Y1), 10*(FY1+FY2) <= 20*Y1+8*(Y2-Y1).
 
-% Perception emits person_tool_overlap for any positive-area box intersection.
+% Le bounding box possono essere correlate direttamente in ASP mediante intersezione positiva dell'area.
+#temp person_tool_overlap(P, T) :- object(P, person, _, _), person_bbox(P, PX1, PY1, PX2, PY2), threat_object(T), object_bbox(T, TX1, TY1, TX2, TY2), PX1 < PX2, PY1 < PY2, TX1 < TX2, TY1 < TY2, PX1 < TX2, TX1 < PX2, PY1 < TY2, TY1 < PY2.
 #temp person_with_suspicious_tool(PersonID) :- object(PersonID, person, _, _), person_tool_overlap(PersonID, ToolID), threat_object(ToolID), object(ToolID, Class, _, _), suspicious_tool_class(Class).
 #temp person_with_weapon(PersonID) :- object(PersonID, person, _, _), person_tool_overlap(PersonID, ToolID), threat_object(ToolID), object(ToolID, Class, _, _), weapon_class(Class).
-#temp thief_evidence(PersonID) :- person_with_suspicious_tool(PersonID), wearing_face_covering(PersonID, Class), face_covering_class(Class).
+#temp person_with_suspicious_tool_and_face_covering(PersonID) :- person_with_suspicious_tool(PersonID), wearing_face_covering(PersonID, Class), face_covering_class(Class).
+#temp thief_evidence(PersonID) :- person_with_suspicious_tool_and_face_covering(PersonID).
 
 thief(PersonID) :- thief_evidence(PersonID).
 thief(PersonID) :- person_with_weapon(PersonID).
-thief(PersonID) :- thief(PersonID) at least 1 in {1}.
+thief(PersonID) :- thief(PersonID) at least 1 in {1}, not untracked_frame.
 
 anomaly(PersonID, thief, @now) :- thief(PersonID).
+#temp anomaly_reason(PersonID, thief, person_with_suspicious_tool_and_face_covering) :- anomaly(PersonID, thief, @now), person_with_suspicious_tool_and_face_covering(PersonID).
+#temp anomaly_reason(PersonID, thief, person_with_weapon) :- anomaly(PersonID, thief, @now), person_with_weapon(PersonID).
+#temp anomaly_reason(PersonID, thief, previously_identified_thief) :- anomaly(PersonID, thief, @now), thief(PersonID) at least 1 in {1}, not untracked_frame.
 
 candidate_anomaly(
     PersonID,
@@ -65,3 +63,4 @@ candidate_anomaly(
     "Possible face covering detected",
     @now
 ) :- object(PersonID, person, _, _), wearing_face_covering(PersonID, Class), face_covering_class(Class).
+#temp candidate_reason(PersonID, suspicious_face_covering, wearing_face_covering) :- candidate_anomaly(PersonID, suspicious_face_covering, _, @now).

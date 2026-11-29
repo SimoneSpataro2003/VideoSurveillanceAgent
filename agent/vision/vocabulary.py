@@ -1,45 +1,15 @@
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..common.text import sanitize_atom
 
-_CLASS_FACT = re.compile(
-    r"^\s*([a-z_]+_class)\(\s*([a-z0-9_]+)\s*\)\s*\."
-)
-_PROMPT_FACT = re.compile(
-    r'^\s*face_covering_person_prompt\('
-    r'\s*"([^"]+)"\s*,\s*([a-z0-9_]+)\s*\)\s*\.'
-)
-_FIREARM_CONFIDENCE_FACT = re.compile(
-    r"^\s*firearm_min_confidence_percent\(\s*(\d+)\s*\)\s*\."
-)
-_FIREARMS_ONLY_FACT = re.compile(r"^\s*firearms_only\s*\.")
-
-
 @dataclass(frozen=True, slots=True)
 class ScenarioVocabulary:
-    """Object classes a scenario can detect, declared as facts in its rules.lp.
-
-    Recognized facts (all optional, one per line):
-      detectable_class(Class).         generic object reported as object/4
-      suspicious_tool_class(Class).    object reported as a suspicious tool
-      firearm_class(Class).            suspicious tool treated as a firearm
-      specific_firearm_class(Class).   firearm detected with a stricter model score
-      firearm_min_confidence_percent(N). minimum firearm confidence from 0 to 100
-      firearms_only.                   detect and annotate firearms only
-      face_covering_class(Class).      object worn on the face
-      door_class(Class).               object used to locate the door area
-      suspicious_posture_class(Posture).
-                                       posture highlighted in the debug video
-      face_covering_person_prompt("text", Class).
-                                       person description implying a face covering
-
-    Firearms are also suspicious tools. Only facts written verbatim are read, so
-    a class derived by a rule must also be declared as a fact to be detected.
-    """
+    """Object classes and options used by a scenario's perception module."""
 
     detectable: frozenset[str] = frozenset()
     suspicious_tools: frozenset[str] = frozenset()
@@ -51,58 +21,79 @@ class ScenarioVocabulary:
     doors: frozenset[str] = frozenset()
     suspicious_postures: frozenset[str] = frozenset()
     face_covering_person_prompts: tuple[tuple[str, str], ...] = ()
+    prolonged_posture_frames: int = 300
+    posture_gap_frames: int = 30
 
     @classmethod
-    def from_rules_file(cls, path: str | Path) -> ScenarioVocabulary:
-        return cls.from_rules_text(Path(path).read_text(encoding="utf-8-sig"))
+    def from_config_file(cls, path: str | Path) -> ScenarioVocabulary:
+        config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        if not isinstance(config, dict):
+            raise ValueError("Perception configuration must be a JSON object")
 
-    @classmethod
-    def from_rules_text(cls, text: str) -> ScenarioVocabulary:
-        classes: dict[str, set[str]] = {}
-        prompts: list[tuple[str, str]] = []
-        firearm_min_confidence = None
-        firearms_only = False
-        for raw_line in text.splitlines():
-            line = raw_line.split("%", 1)[0]
-            if _FIREARMS_ONLY_FACT.match(line):
-                firearms_only = True
-                continue
-            confidence_match = _FIREARM_CONFIDENCE_FACT.match(line)
-            if confidence_match:
-                confidence_percent = int(confidence_match.group(1))
-                if not 0 <= confidence_percent <= 100:
-                    raise ValueError(
-                        "firearm_min_confidence_percent must be between 0 and 100"
-                    )
-                firearm_min_confidence = confidence_percent / 100
-                continue
-            prompt_match = _PROMPT_FACT.match(line)
-            if prompt_match:
-                prompts.append((prompt_match.group(1), prompt_match.group(2)))
-                continue
-            class_match = _CLASS_FACT.match(line)
-            if class_match:
-                classes.setdefault(class_match.group(1), set()).add(
-                    class_match.group(2)
-                )
+        class_keys = (
+            "detectable", "suspicious_tools", "firearms", "specific_firearms",
+            "face_coverings", "doors", "suspicious_postures",
+        )
+        allowed = set(class_keys) | {
+            "firearm_min_confidence_percent", "firearms_only",
+            "face_covering_person_prompts", "prolonged_posture_frames",
+            "posture_gap_frames",
+        }
+        unknown = set(config) - allowed
+        if unknown:
+            raise ValueError(f"Unknown perception configuration keys: {sorted(unknown)}")
 
-        specific = classes.get("specific_firearm_class", set())
-        firearms = classes.get("firearm_class", set()) | specific
+        classes = {}
+        for key in class_keys:
+            values = config.get(key, [])
+            if not isinstance(values, list) or not all(
+                isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]*", value)
+                for value in values
+            ):
+                raise ValueError(f"{key} must be a list of lowercase class names")
+            classes[key] = frozenset(values)
+
+        percent = config.get("firearm_min_confidence_percent")
+        if "firearm_min_confidence_percent" in config and (
+            type(percent) is not int or not 0 <= percent <= 100
+        ):
+            raise ValueError("firearm_min_confidence_percent must be an integer from 0 to 100")
+        firearms_only = config.get("firearms_only", False)
+        if not isinstance(firearms_only, bool):
+            raise ValueError("firearms_only must be a boolean")
+        prompts = config.get("face_covering_person_prompts", [])
+        if not isinstance(prompts, list) or not all(
+            isinstance(item, list)
+            and len(item) == 2
+            and isinstance(item[0], str)
+            and bool(item[0].strip())
+            and isinstance(item[1], str)
+            and re.fullmatch(r"[a-z][a-z0-9_]*", item[1])
+            for item in prompts
+        ):
+            raise ValueError("face_covering_person_prompts must contain [text, class] pairs")
+        prolonged_posture_frames = config.get("prolonged_posture_frames", 300)
+        posture_gap_frames = config.get("posture_gap_frames", 30)
+        if type(prolonged_posture_frames) is not int or prolonged_posture_frames < 1:
+            raise ValueError("prolonged_posture_frames must be a positive integer")
+        if type(posture_gap_frames) is not int or posture_gap_frames < 1:
+            raise ValueError("posture_gap_frames must be a positive integer")
+
+        specific = classes["specific_firearms"]
+        firearms = classes["firearms"] | specific
         return cls(
-            detectable=frozenset(classes.get("detectable_class", set())),
-            suspicious_tools=frozenset(
-                classes.get("suspicious_tool_class", set()) | firearms
-            ),
-            firearms=frozenset(firearms),
-            specific_firearms=frozenset(specific),
-            firearm_min_confidence=firearm_min_confidence,
+            detectable=classes["detectable"],
+            suspicious_tools=classes["suspicious_tools"] | firearms,
+            firearms=firearms,
+            specific_firearms=specific,
+            firearm_min_confidence=percent / 100 if percent is not None else None,
             firearms_only=firearms_only,
-            face_coverings=frozenset(classes.get("face_covering_class", set())),
-            doors=frozenset(classes.get("door_class", set())),
-            suspicious_postures=frozenset(
-                classes.get("suspicious_posture_class", set())
-            ),
-            face_covering_person_prompts=tuple(prompts),
+            face_coverings=classes["face_coverings"],
+            doors=classes["doors"],
+            suspicious_postures=classes["suspicious_postures"],
+            face_covering_person_prompts=tuple((item[0], item[1]) for item in prompts),
+            prolonged_posture_frames=prolonged_posture_frames,
+            posture_gap_frames=posture_gap_frames,
         )
 
     @property

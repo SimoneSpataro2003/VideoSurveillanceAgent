@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import sys
 import threading
+from collections.abc import Mapping, Sequence
 from itertools import count
 from pathlib import Path
 from typing import TextIO
@@ -106,7 +108,7 @@ class _AgentRichHandler(RichHandler):
             message_text.stylize(style)
 
         highlighter = getattr(record, "highlighter", self.highlighter)
-        if highlighter:
+        if highlighter and style not in (_STYLE_ANOMALY, _STYLE_POTENTIAL):
             message_text = highlighter(message_text)
 
         return message_text
@@ -176,6 +178,22 @@ class EventLogger:
         persist: bool = True,
     ) -> None:
         self._emit_channel("perception", message, console=console, persist=persist)
+
+    def perception_progress(
+        self, frame_id: int, detected_by_class: Mapping[str, Sequence[int | str]]
+    ) -> None:
+        message = format_detection_summary(frame_id, detected_by_class)
+        terminal = _stream_is_terminal(self._console_stream)
+        self.perception(message, console=not terminal, persist=True)
+        if terminal:
+            width = max(1, shutil.get_terminal_size(fallback=(80, 24)).columns - 1)
+            status = _format_log_line("[perception]", message)
+            if len(status) > width:
+                status = status[: width - 3] + "..." if width > 3 else status[:width]
+            with self._lock:
+                self._ensure_open()
+                self._console_stream.write(f"\r\033[2K{status}")
+                self._console_stream.flush()
 
     def reasoner(
         self,
@@ -387,6 +405,9 @@ class EventLogger:
         console_message: str | None = None,
         level: int = logging.INFO,
     ) -> None:
+        if prefix == "[warning]":
+            console = False
+            persist = True
         line = _format_log_line(prefix, message)
 
         if console_message is None or console_message == line:
@@ -451,18 +472,38 @@ class EventLogger:
             raise RuntimeError("EventLogger is closed")
 
 
+def format_detection_summary(frame_id: int, detected_by_class: Mapping[str, Sequence[int | str]]) -> str:
+    total = sum(len(ids) for ids in detected_by_class.values())
+    if not total:
+        return f"frame: {frame_id} | Found 0 objects."
+    summaries = [
+        f"{name} ({len(ids)}; ids: {', '.join(str(identifier) for identifier in ids)})"
+        for name, ids in sorted(detected_by_class.items())
+        if ids
+    ]
+    return f"frame: {frame_id} | Found {total} objects, types: {', '.join(summaries)}."
+
+
 def format_candidate_anomaly(candidate: CandidateAnomaly, fps: float) -> str:
-    return _format_event_start(candidate.id, candidate.type, candidate.start_frame_id, fps)
+    return _format_event_detection(
+        candidate.type, candidate.start_frame_id, candidate.end_frame_id, fps, candidate.reasons
+    )
 
 
 def format_anomaly(anomaly: Anomaly, fps: float) -> str:
-    return _format_event_start(anomaly.id, anomaly.type, anomaly.start_frame_id, fps)
+    return _format_event_detection(
+        anomaly.type, anomaly.start_frame_id, anomaly.end_frame_id, fps, anomaly.reasons
+    )
 
 
-def _format_event_start(
-    entity_id: str, event_type: str, start_frame_id: int, fps: float
+def _format_event_detection(
+    event_type: str, start: int, end: int, fps: float, reasons: tuple[str, ...]
 ) -> str:
-    return f"{event_type} (entity {entity_id}) starting at second {start_frame_id / fps:.1f}"
+    reason_text = ", ".join(reasons) if reasons else "not specified by rules"
+    return (
+        f"{event_type} detected: {start / fps:.1f}s (frame {start}) "
+        f"- {end / fps:.1f}s (frame {end}) | reasons: {reason_text}"
+    )
 
 
 def format_candidate_response(result: VLMResult) -> str:

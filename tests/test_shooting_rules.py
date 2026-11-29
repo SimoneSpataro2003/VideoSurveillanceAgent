@@ -64,6 +64,7 @@ def test_firearms_are_immediate_anomalies_without_person_or_candidate_anomalies(
         anomaly.start_frame_id == 0 and anomaly.end_frame_id == 0
         for anomaly in anomalies
     )
+    assert all(anomaly.reasons == ("firearm_class",) for anomaly in anomalies)
     assert not [
         candidate
         for result in results
@@ -73,7 +74,9 @@ def test_firearms_are_immediate_anomalies_without_person_or_candidate_anomalies(
 
 def test_guns_annotation_draws_only_firearm_boxes_in_red() -> None:
     perception = Perception.__new__(Perception)
-    perception._vocabulary = ScenarioVocabulary.from_rules_file(GUNS_RULES_PATH)
+    perception._vocabulary = ScenarioVocabulary.from_config_file(
+        GUNS_RULES_PATH.with_name("perception.json")
+    )
     perception._class_names = {0: "person", 1: "handgun"}
     perception._fps = 30.0
     frame = np.zeros((200, 200, 3), dtype=np.uint8)

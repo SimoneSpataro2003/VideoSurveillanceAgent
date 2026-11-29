@@ -7,7 +7,8 @@ from pathlib import Path
 from unittest import mock
 
 from agent.logging.events import EventLogger
-from agent.model.types import PerceptionFrame
+from agent.model.predicates import parse_reasoning_result
+from agent.model.types import PerceptionFrame, TrackAssignment
 from agent.reasoning.line_reader import _NonBlockingLineReader
 from agent.reasoning.reasoner import DpSrReasoner
 from agent.reasoning.serialization import serialize_perception_frame
@@ -80,6 +81,49 @@ class DpSrConfigTests(unittest.TestCase):
 
 
 class SerializationTests(unittest.TestCase):
+    def test_event_reasons_match_id_type_and_category(self) -> None:
+        result = parse_reasoning_result(
+            'anomaly(1,thief,3), anomaly(2,thief,3), '
+            'candidate_anomaly(1,covered_face,"Face covered",3), '
+            'anomaly_reason(1,thief,kicking_at_door), '
+            'anomaly_reason(1,thief,suspicious_posture_at_door), '
+            'anomaly_reason(2,thief,person_with_tool_at_door), '
+            'anomaly_reason(1,other,unrelated), '
+            'candidate_reason(1,covered_face,covered_face_at_door)'
+        )
+        self.assertEqual(
+            ("kicking_at_door", "suspicious_posture_at_door"), result.anomalies[0].reasons
+        )
+        self.assertEqual(("person_with_tool_at_door",), result.anomalies[1].reasons)
+        self.assertEqual(("covered_face_at_door",), result.candidate_anomalies[0].reasons)
+        with self.assertRaisesRegex(ValueError, "Invalid anomaly_reason"):
+            parse_reasoning_result("anomaly_reason(1,thief,)")
+
+    def test_parse_tracking_assignments_with_frame_and_anomaly(self) -> None:
+        result = parse_reasoning_result(
+            '{"answers":["track_assignment(8,3,7), anomaly(3,thief,7)"],"timestamp":"7"}'
+        )
+        self.assertEqual((TrackAssignment("8", "3", 7),), result.track_assignments)
+        self.assertEqual("3", result.anomalies[0].id)
+        self.assertEqual(7, result.frame_id)
+
+    def test_candidate_interval_uses_separate_description(self) -> None:
+        result = parse_reasoning_result(
+            '{"answers":["candidate_anomaly(2,covered_face,3,7), '
+            'candidate_context(covered_face,\\"Face covered\\")"],"timestamp":"7"}'
+        )
+        candidate = result.candidate_anomalies[0]
+        self.assertEqual((3, 7, "Face covered"), (
+            candidate.start_frame_id, candidate.end_frame_id, candidate.description
+        ))
+        with self.assertRaisesRegex(ValueError, "Missing candidate_description"):
+            parse_reasoning_result("candidate_anomaly(2,covered_face,3,7)")
+
+    def test_reject_invalid_tracking_assignments(self) -> None:
+        for value in ("track_assignment(,3,7)", "track_assignment(8,3,-1)", "track_assignment(8,3)"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_reasoning_result(value)
+
     def test_serialize_perception_frame_preserves_dp_sr_payload_format(self) -> None:
         self.assertEqual(
             "7 object(car_1,car,10,20); speed(car_1,fast);",
@@ -116,6 +160,43 @@ class NonBlockingLineReaderTests(unittest.TestCase):
 
 
 class DpSrReasonerStateTests(ReasonerTestCase):
+    def test_debug_log_lines_are_not_treated_as_frame_results(self) -> None:
+        reasoner = DpSrReasoner(config=make_config(), logger=self.logger, require_frame_results=True)
+        reasoner._pending_frame_ids = {0}
+        lines = [
+            "[INFO][1795885897726][SCOPE: System Initialization] -> Start DP-sr initialization",
+            "[INFO][1795885982398][SCOPE: Input Processing][SUB-TASK INDEX: 0] -> Received input",
+            "[INFO][1795886015382][SCOPE: Interaction][MACRO-NODE: [anomaly/3]] -> operation",
+            '{"answers":["untracked_frame"],"timestamp":"0"}',
+        ]
+        with mock.patch.object(reasoner, "_read_available_lines", return_value=lines):
+            results = reasoner._read_results(read_timeout_s=0.0)
+        self.assertEqual([0], [result.frame_id for result in results])
+        self.assertFalse(reasoner._pending_frame_ids)
+
+    def test_drain_waits_for_each_experimental_frame_even_out_of_order(self) -> None:
+        reasoner = DpSrReasoner(config=make_config(), logger=self.logger, require_frame_results=True)
+        reasoner._state = _State.CONNECTED
+        reasoner._pending_frame_ids = {0, 1}
+        lines = [
+            ['{"answers":["untracked_frame"],"timestamp":"1"}'],
+            ['{"answers":["anomaly(1,thief,0)"],"timestamp":"0"}'],
+        ]
+        with mock.patch.object(reasoner, "_ensure_process_running"), \
+             mock.patch.object(reasoner, "_read_available_lines", side_effect=lines):
+            results = reasoner.drain(max_idle_wait_s=0.1)
+        self.assertEqual("1", results[1].anomalies[0].id)
+        self.assertFalse(reasoner._pending_frame_ids)
+
+    def test_drain_reports_missing_experimental_frames(self) -> None:
+        reasoner = DpSrReasoner(config=make_config(), logger=self.logger, require_frame_results=True)
+        reasoner._state = _State.CONNECTED
+        reasoner._pending_frame_ids = {2}
+        with mock.patch.object(reasoner, "_ensure_process_running"), \
+             mock.patch.object(reasoner, "_read_available_lines", return_value=[]):
+            with self.assertRaisesRegex(TimeoutError, "first missing frame_id=2"):
+                reasoner.drain(max_idle_wait_s=0.01)
+
     def test_connect_failure_cleans_up_without_closing_reasoner(self) -> None:
         reasoner = self.make_reasoner()
         frame = PerceptionFrame(frame_id=1, facts=())

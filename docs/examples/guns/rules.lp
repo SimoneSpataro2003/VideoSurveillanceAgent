@@ -1,5 +1,4 @@
-firearms_only.
-firearm_min_confidence_percent(10).
+% Le impostazioni di percezione sono configurate separatamente in perception.json.
 
 firearm_class(gun).
 firearm_class(firearm).
@@ -15,3 +14,5 @@ anomaly(ID, shooting, @now) :-
     threat_object(ID),
     object(ID, Class, _, _),
     firearm_class(Class).
+
+#temp anomaly_reason(ID, shooting, firearm_class) :- anomaly(ID, shooting, @now).

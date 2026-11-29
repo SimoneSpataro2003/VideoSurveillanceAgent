@@ -121,6 +121,80 @@ def test_gemini_door_locator_sends_whole_video_with_structured_response_config(t
     assert generate.call_args.kwargs["config"]["response_mime_type"] == "application/json"
 
 
+@pytest.fixture
+def door_classifier(monkeypatch):
+    classifier = GeminiVLMClassifier.__new__(GeminiVLMClassifier)
+    classifier._logger = mock.Mock()
+    cleanup = mock.Mock()
+    classifier._video_file_part = mock.Mock(return_value=(object(), cleanup))
+    capture = mock.Mock()
+    capture.get.side_effect = [1280, 720]
+    monkeypatch.setattr(gemini.cv2, "VideoCapture", lambda _: capture)
+    return classifier, cleanup
+
+
+@pytest.mark.parametrize(
+    "bbox",
+    [
+        [1.0, 1.0, 0.4398035252873562, 0.8784407988505747],
+        [-0.2, 0.1, 0.8, 0.9],
+    ],
+)
+def test_invalid_door_box_is_reported_and_retried(door_classifier, bbox) -> None:
+    classifier, cleanup = door_classifier
+    classifier._generate_content = mock.Mock(side_effect=[
+        SimpleNamespace(parsed={"found": True, "bbox": bbox, "confidence": 0.9}),
+        SimpleNamespace(
+            parsed={"found": True, "bbox": [0.1, 0.2, 0.8, 0.9], "confidence": 0.8}
+        ),
+    ])
+
+    assert classifier.locate_door("clip.mp4") == (0.1, 0.2, 0.8, 0.9, 0.8)
+    assert classifier._generate_content.call_count == 2
+    assert "retrying door location" in classifier._logger.warning.call_args.args[0]
+    assert "xmin must be less than" in classifier._generate_content.call_args.args[0][0]
+    cleanup.assert_called_once()
+
+
+def test_repeated_invalid_door_boxes_fail_with_details_and_cleanup(door_classifier) -> None:
+    classifier, cleanup = door_classifier
+    classifier._generate_content = mock.Mock(side_effect=[
+        SimpleNamespace(
+            parsed={"found": True, "bbox": [1.0, 1.0, 0.44, 0.88], "confidence": 0.9}
+        ),
+        SimpleNamespace(parsed={"found": False}),
+        SimpleNamespace(
+            parsed={"found": True, "bbox": [0.9, 0.1, 0.2, 0.8], "confidence": 0.9}
+        ),
+    ])
+
+    with pytest.raises(RuntimeError, match="after 3 attempts.*inverted.*areas.json"):
+        classifier.locate_door("clip.mp4")
+    assert classifier._generate_content.call_count == 3
+    cleanup.assert_called_once()
+
+
+def test_non_box_response_error_is_not_retried(door_classifier) -> None:
+    classifier, cleanup = door_classifier
+    classifier._generate_content = mock.Mock(
+        return_value=SimpleNamespace(parsed={"found": "yes"})
+    )
+    with pytest.raises(RuntimeError, match="missing boolean"):
+        classifier.locate_door("clip.mp4")
+    classifier._generate_content.assert_called_once()
+    cleanup.assert_called_once()
+
+
+def test_door_not_found_after_retries_returns_none(door_classifier) -> None:
+    classifier, cleanup = door_classifier
+    classifier._generate_content = mock.Mock(
+        return_value=SimpleNamespace(parsed={"found": False})
+    )
+    assert classifier.locate_door("clip.mp4") is None
+    assert classifier._generate_content.call_count == 3
+    cleanup.assert_called_once()
+
+
 def test_gemini_door_parser_returns_none_when_no_door_is_found() -> None:
     response = SimpleNamespace(
         parsed={"found": False, "bbox": [0, 0, 0, 0], "confidence": 0.0},

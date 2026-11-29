@@ -24,6 +24,7 @@ from ..protocols import VisualLanguageClassifier
 from .gemini_payload import (
     GEMINI_GENERATION_CONFIG,
     GEMINI_DOOR_LOCATION_CONFIG,
+    InvalidGeminiDoorBox,
     build_gemini_prompt,
     parse_gemini_door_location,
     parse_gemini_response,
@@ -185,18 +186,40 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
             "visible portion and clip the bounding box to the frame boundaries. "
             "Return a tight bounding box as normalized "
             "[xmin, ymin, xmax, ymax] coordinates between 0 and 1, plus your "
-            "confidence between 0 and 1. Respond only with the requested JSON."
+            "confidence between 0 and 1. The left edge xmin must be less than "
+            "the right edge xmax, and the top edge ymin must be less than the "
+            "bottom edge ymax, regardless of the door's orientation. "
+            "Respond only with the requested JSON."
         )
         try:
-            # Answers are not deterministic: retry when no usable box comes back.
-            for _ in range(self._DOOR_LOCATION_ATTEMPTS):
+            last_invalid_box: InvalidGeminiDoorBox | None = None
+            for attempt in range(self._DOOR_LOCATION_ATTEMPTS):
                 response = self._generate_content(
                     [prompt, video_part],
                     config=GEMINI_DOOR_LOCATION_CONFIG,
                 )
-                location = parse_gemini_door_location(response)
+                try:
+                    location = parse_gemini_door_location(response)
+                except InvalidGeminiDoorBox as exc:
+                    last_invalid_box = exc
+                    if attempt < self._DOOR_LOCATION_ATTEMPTS - 1:
+                        message = (
+                            f"{exc}; retrying door location "
+                            f"(attempt {attempt + 2}/{self._DOOR_LOCATION_ATTEMPTS})."
+                        )
+                        if self._logger is not None:
+                            self._logger.warning(message, console=True)
+                        else:
+                            logging.getLogger(__name__).warning(message)
+                    continue
                 if location is not None:
                     return location
+            if last_invalid_box is not None:
+                raise RuntimeError(
+                    f"Gemini could not provide a usable door bounding box after "
+                    f"{self._DOOR_LOCATION_ATTEMPTS} attempts. Last invalid response: "
+                    f"{last_invalid_box}. Provide a per-video areas.json file or retry."
+                ) from last_invalid_box
             return None
         finally:
             cleanup()

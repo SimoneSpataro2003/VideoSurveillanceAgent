@@ -1,85 +1,57 @@
-% =========================================================
-% Burglary scenario (DP-SR / ASP)
-% Perception detects ONLY the classes declared in this file.
-% =========================================================
+% Scenario furto con scasso (DP-SR / ASP).
+% La percezione Python produce già le relazioni geometriche e posturali.
+% Questo file combina le evidenze e gestisce la durata temporale.
 
-% --- Detectable vocabulary ---------------------------------
-
-% Door types used to locate the entrance area (first frame; Gemini only as fallback).
-door_class(door).
-door_class(entrance).
-door_class(front_door).
-door_class(doorway).
-
-% Masks that cover the face.
-face_covering_class(mask).
-face_covering_class(face_mask).
-face_covering_class(balaclava).
-face_covering_class(ski_mask).
-face_covering_person_prompt("person wearing a mask", mask).
-face_covering_person_prompt("person wearing a face mask", face_mask).
-face_covering_person_prompt("person wearing a balaclava", balaclava).
-face_covering_person_prompt("person wearing a ski mask", ski_mask).
-
-% Suspicious tools. Bags are intentionally not handled in this scenario.
-suspicious_tool_class(crowbar).
-suspicious_tool_class(knife).
-suspicious_tool_class(hammer).
-suspicious_tool_class(screwdriver).
-suspicious_tool_class(bolt_cutter).
-suspicious_tool_class(pipe).
-suspicious_tool_class(metal_pipe).
-suspicious_tool_class(tube).
-suspicious_tool_class(iron_bar).
-suspicious_tool_class(metal_rod).
-suspicious_tool_class(pry_bar).
-firearm_class(weapon).
-firearm_class(gun).
-firearm_class(firearm).
-specific_firearm_class(pistol).
-specific_firearm_class(handgun).
-specific_firearm_class(revolver).
-specific_firearm_class(shotgun).
-specific_firearm_class(rifle).
-suspicious_tool_class(Class) :- firearm_class(Class).
-suspicious_tool_class(Class) :- specific_firearm_class(Class).
-
-% Postures estimated by YOLO-Pose that count as suspicious.
-% Torso tilt of at least 25 degrees is leaning_forward or lying.
-suspicious_posture_class(leaning_forward).
-suspicious_posture_class(lying).
-suspicious_posture_class(crouched).
-
-% --- Evidence ----------------------------------------------
-
-% Positive-area overlap between the person's and entrance's bounding boxes.
-#temp person_at_door(P) :- object(P, person, _, _), person_bbox(P, PX1, PY1, PX2, PY2), door_bbox(A, DX1, DY1, DX2, DY2), PX1 < DX2, DX1 < PX2, PY1 < DY2, DY1 < PY2.
-
+% Strumenti sospetti.
 #temp suspicious_tool(T) :- threat_object(T), object(T, Class, _, _), suspicious_tool_class(Class).
 
-% A suspicious tool inside the door bounding box and inside the person bounding box.
-#temp tool_at_door(T) :- suspicious_tool(T), in_area(A, T), area(A, entrance_zone).
-#temp person_with_tool_at_door(P) :- person_at_door(P), person_tool_overlap(P, T), tool_at_door(T).
+% Fatti geometrici prodotti dalla percezione Python:
+% person_at_door(P)
+% person_tool_overlap(P, T)
+% tool_at_entrance(T, A)
+% person_with_tool_at_door(P)
+% kicking_at_door(P)
+% covered_face_at_door(P)
 
-% A person at the door with a suspicious posture.
+% Compatibilità con fatti espliciti inviati nei test:
+#temp person_at_door(P) :- person_bbox(P, PX1, PY1, PX2, PY2), area(A, entrance_zone), door_bbox(A, DX1, DY1, DX2, DY2), PX1 < PX2, PY1 < PY2, DX1 < DX2, DY1 < DY2, PX1 < DX2, DX1 < PX2, PY1 < DY2, DY1 < PY2.
+#temp person_at_entrance(P, A) :- person_bbox(P, PX1, PY1, PX2, PY2), area(A, entrance_zone), door_bbox(A, DX1, DY1, DX2, DY2), PX1 < PX2, PY1 < PY2, DX1 < DX2, DY1 < DY2, PX1 < DX2, DX1 < PX2, PY1 < DY2, DY1 < PY2.
+#temp person_tool_overlap(P, T) :- object(P, person, _, _), person_bbox(P, PX1, PY1, PX2, PY2), object_bbox(T, TX1, TY1, TX2, TY2), PX1 < PX2, PY1 < PY2, TX1 < TX2, TY1 < TY2, PX1 < TX2, TX1 < PX2, PY1 < TY2, TY1 < PY2.
+#temp tool_at_entrance(T, A) :- suspicious_tool(T), object_bbox(T, TX1, TY1, TX2, TY2), area(A, entrance_zone), door_bbox(A, DX1, DY1, DX2, DY2), TX1 < TX2, TY1 < TY2, DX1 < DX2, DY1 < DY2, TX1 < DX2, DX1 < TX2, TY1 < DY2, DY1 < TY2.
+#temp person_with_tool_at_door(P) :- person_at_entrance(P, A), person_tool_overlap(P, T), tool_at_entrance(T, A).
+
+% Una persona alla porta con una postura sospetta.
 #temp suspicious_posture_at_door(P) :- person_at_door(P), has_posture(P, Posture), suspicious_posture_class(Posture).
 
-% --- Thief identification ----------------------------------
+% Conserva l'inizio più precoce e l'ultima osservazione per ogni persona.
+#temp previous_posture_sequence(P, Start, Last) :- posture_sequence(P, Start, Last) at least 1 in {1}.
+#temp earliest_posture_start(P, Start) :- previous_posture_sequence(P, _, _), Start = #min { S : previous_posture_sequence(P, S, _) }.
+posture_sequence(P, Start, Last) :- suspicious_posture_at_door(P), Start = @now, Last = @now.
+posture_sequence(P, Start, Last) :- previous_posture_sequence(P, Start, _), earliest_posture_start(P, Start), suspicious_posture_at_door(P), Last = @now.
+posture_sequence(P, Start, Last) :- previous_posture_sequence(P, Start, Last), earliest_posture_start(P, Start), not suspicious_posture_at_door(P), posture_gap_frames(Gap), @now - Last < Gap.
+#temp prolonged_posture_at_door(P) :- posture_sequence(P, Start, _), suspicious_posture_at_door(P), prolonged_posture_frames(Duration), @now - Start >= Duration - 1.
 
-% Evidence 1: a suspicious tool shared by the person and the door.
+% Identificazione del ladro.
 #temp thief_evidence(P) :- person_with_tool_at_door(P).
+#temp thief_evidence(P) :- prolonged_posture_at_door(P).
+#temp thief_evidence(P) :- kicking_at_door(P).
+#temp thief(P) :- thief_evidence(P).
 
-% Evidence 2: a suspicious posture at the door is enough on its own.
-#temp thief_evidence(P) :- suspicious_posture_at_door(P).
+% Anomalia confermata.
+#temp anomaly(P, thief, @now) :- thief(P).
+#temp anomaly_reason(P, thief, person_with_tool_at_door) :- anomaly(P, thief, @now), person_with_tool_at_door(P).
+#temp anomaly_reason(P, thief, prolonged_posture_at_door) :- anomaly(P, thief, @now), prolonged_posture_at_door(P).
+#temp anomaly_reason(P, thief, suspicious_posture_at_door) :- anomaly(P, thief, @now), prolonged_posture_at_door(P).
+#temp anomaly_reason(P, thief, kicking_at_door) :- anomaly(P, thief, @now), kicking_at_door(P).
 
-% Evidence 3: a person wearing a mask at the door.
-#temp thief_evidence(P) :- person_at_door(P), wearing_face_covering(P, Class), face_covering_class(Class).
-
-% Once identified, a person stays the thief for the rest of the video.
-thief(P) :- thief_evidence(P).
-thief(P) :- thief(P) at least 1 in {1}.
-
-anomaly(P, break_in_attempt, @now) :- thief(P).
-
-% Unknown posture at the entrance is a potential anomaly, not proof of theft.
-#temp candidate_anomaly(P, unknown_posture, "Person at entrance has an unknown posture", @now) :- person_at_door(P), has_posture(P, unknown).
+% Anomalie sospette.
+candidate_description(unknown_posture, "A person at the entrance has an unknown posture").
+candidate_description(covered_face, "A face covering overlaps the entrance").
+#temp unknown_posture_at_door(P) :- person_at_door(P), has_posture(P, unknown).
+#temp unknown_posture_at_door(P) :- person_at_door(P), not has_posture(P, upright), not has_posture(P, leaning_forward), not has_posture(P, lying), not has_posture(P, crouched), not has_posture(P, unknown).
+#temp covered_face_at_door(F) :- face_bbox(F, C, FX1, FY1, FX2, FY2), face_covering_class(C), area(A, entrance_zone), door_bbox(A, DX1, DY1, DX2, DY2), FX1 < FX2, FY1 < FY2, DX1 < DX2, DY1 < DY2, FX1 < DX2, DX1 < FX2, FY1 < DY2, DY1 < FY2.
+#temp candidate_anomaly(P, unknown_posture, @now, @now) :- unknown_posture_at_door(P), candidate_description(unknown_posture, _).
+#temp candidate_anomaly(P, covered_face, @now, @now) :- covered_face_at_door(P), candidate_description(covered_face, _).
+#temp candidate_reason(P, unknown_posture, unknown_posture_at_door) :- candidate_anomaly(P, unknown_posture, @now, @now).
+#temp candidate_reason(P, covered_face, covered_face_at_door) :- candidate_anomaly(P, covered_face, @now, @now).
+#temp candidate_context(Type, Description) :- candidate_anomaly(_, Type, _, _), candidate_description(Type, Description).

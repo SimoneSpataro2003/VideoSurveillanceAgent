@@ -94,6 +94,10 @@ def test_face_covering_and_overlapping_suspicious_object_identify_persistent_thi
     )
 
     assert anomaly_frames(results, "1") >= {0, 1, 2}
+    assert "person_with_suspicious_tool_and_face_covering" in next(
+        a for a in anomalies(results) if a.start_frame_id == 0
+    ).reasons
+    assert "previously_identified_thief" in next(a for a in anomalies(results) if a.start_frame_id == 1).reasons
     assert {
         (candidate.id, candidate.type)
         for candidate in candidates(results)
@@ -132,6 +136,48 @@ def test_uncovered_person_with_overlapping_weapon_is_identified_as_thief() -> No
         if anomaly.type == "thief"
     } == expected_ids
     assert not candidates(results)
+
+
+def test_weapon_overlap_can_be_derived_from_bounding_boxes() -> None:
+    base = (
+        "object(1,person,100,100)",
+        "person_bbox(1,0,0,20000,20000)",
+        "threat_object(2)",
+        "object(2,knife,100,100)",
+    )
+    overlap = base + ("object_bbox(2,15000,15000,25000,25000)",)
+    touching = base + ("object_bbox(2,20000,15000,25000,25000)",)
+
+    assert anomaly_frames(run_robbery([overlap]), "1") == {0}
+    assert not anomalies(run_robbery([touching]))
+
+
+def test_face_covering_is_related_to_person_by_the_rules() -> None:
+    facts = (
+        "untracked_frame",
+        "object(1,person,100,100)",
+        "person_bbox(1,0,0,200,200)",
+        "face_bbox(2,mask,50,10,90,30)",
+    )
+    results = run_robbery([facts])
+    assert {(candidate.id, candidate.type) for candidate in candidates(results)} == {
+        ("1", "suspicious_face_covering")
+    }
+    assert candidates(results)[0].reasons == ("wearing_face_covering",)
+
+
+def test_untracked_frames_do_not_persist_thief_identity() -> None:
+    first = (
+        "untracked_frame",
+        "object(1,person,100,100)",
+        "threat_object(2)",
+        "object(2,knife,100,100)",
+        "person_tool_overlap(1,2)",
+    )
+    second = ("untracked_frame", "object(1,person,100,100)", "object(3,person,100,100)")
+    results = run_robbery([first, second, second])
+    assert anomaly_frames(results, "1") == {0}
+    assert not anomaly_frames(results, "3")
 
 
 def test_face_covering_without_suspicious_object_is_only_a_candidate() -> None:

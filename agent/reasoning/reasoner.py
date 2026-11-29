@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import socket
 import time
 from types import TracebackType
@@ -15,16 +16,25 @@ from .source_socket import _SourceSocket
 from .state import _State
 
 
+_DP_SR_LOG_LINE = re.compile(
+    r"^\[(?:INFO|DEBUG|WARN|WARNING|ERROR|TRACE)\]\[\d+\]"
+    r"\[SCOPE: [^\]]+\]"
+)
+
+
 class DpSrReasoner:
     def __init__(
         self,
         *,
         config: DpSrConfig,
         logger: EventLogger,
+        require_frame_results: bool = False,
     ) -> None:
         """Configure the DP-SR wrapper without starting the Java process."""
         self._config = config
         self._logger = logger
+        self._require_frame_results = require_frame_results
+        self._pending_frame_ids: set[int] = set()
 
         self._process: _DpSrProcess | None = None
         self._stdout_reader: _NonBlockingLineReader | None = None
@@ -69,6 +79,8 @@ class DpSrReasoner:
 
         self._logger.dp_sr_input(payload)
         try:
+            if self._require_frame_results:
+                self._pending_frame_ids.add(frame.frame_id)
             connection.sendall((payload + "\n").encode("utf-8"))
             return self._read_results(read_timeout_s=0.0)
         except OSError as exc:
@@ -88,6 +100,8 @@ class DpSrReasoner:
         try:
             while time.monotonic() < idle_deadline:
                 self._ensure_process_running()
+                if self._require_frame_results and not self._pending_frame_ids:
+                    break
                 remaining = max(0.0, idle_deadline - time.monotonic())
                 wait_step = min(self._config.read_timeout_s, remaining)
                 new_results = self._read_results(read_timeout_s=wait_step)
@@ -98,6 +112,12 @@ class DpSrReasoner:
         except OSError as exc:
             raise self._translate_transport_error(exc) from exc
 
+        if self._require_frame_results and self._pending_frame_ids:
+            pending = sorted(self._pending_frame_ids)
+            raise TimeoutError(
+                f"DP-SR did not return results for {len(pending)} frame(s); "
+                f"first missing frame_id={pending[0]}. {self._details_hint()}"
+            )
         return results
 
     def close(self) -> None:
@@ -146,10 +166,19 @@ class DpSrReasoner:
             raise
 
     def _read_results(self, read_timeout_s: float) -> list[ReasoningResult]:
-        return [
-            parse_reasoning_result(line)
-            for line in self._read_available_lines(read_timeout_s=read_timeout_s)
-        ]
+        results = []
+        for line in self._read_available_lines(read_timeout_s=read_timeout_s):
+            if _DP_SR_LOG_LINE.match(line):
+                continue
+            result = parse_reasoning_result(line)
+            if self._require_frame_results:
+                if result.frame_id is None:
+                    raise ValueError("DP-SR frame result is missing its timestamp")
+                if result.frame_id not in self._pending_frame_ids:
+                    raise ValueError(f"Unexpected or duplicate DP-SR frame: {result.frame_id}")
+                self._pending_frame_ids.remove(result.frame_id)
+            results.append(result)
+        return results
 
     def _read_available_lines(self, read_timeout_s: float) -> list[str]:
         if self._stdout_reader is None:

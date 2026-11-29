@@ -1,0 +1,1085 @@
+\documentclass[a4paper, 12pt]{report}
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+\usepackage{geometry}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools} 
+\usepackage{float}
+\usepackage{svg}
+\usepackage{parskip}
+\usepackage{subcaption}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tikz}
+\usepackage[a-2b]{pdfx}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric, fit}
+
+\graphicspath{ {./images/} }
+\usepackage{float}
+
+\usepackage[font=small,labelfont=bf,labelsep=period]{caption}
+\usepackage{setspace}
+\usepackage{times}
+\usepackage[english]{babel} 
+\usepackage{hyperref}  
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    filecolor=magenta,      
+    urlcolor=black,
+    citecolor=black
+}
+\pagenumbering{arabic}
+
+\usepackage{listings}
+\usepackage{xcolor} 
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    numbers=left,
+    showstringspaces=false,
+    keywordstyle=\color{blue},
+    commentstyle=\color{green!30!black}
+}
+
+
+
+
+\geometry{
+    top=3cm,
+    bottom=3cm,
+    left=3.5cm, 
+    right=3.5cm
+}
+
+\begin{document}
+
+\begin{titlepage}
+    \centering
+    
+    
+    {\scshape\LARGE Università della Calabria \par}
+    \vspace{0.5cm}
+    {\scshape\Large Dipartimento di Matematica e Informatica \par}
+    \vspace{0.5cm}
+    {\scshape\large Corso di Laurea Triennale in Informatica \par}
+
+
+    \vspace{1.5cm}
+    
+    
+    \begin{figure}[h!]
+        \centering
+        \includegraphics[width=4cm]{logo_unical.png} 
+        
+    \end{figure}
+    
+    \vspace{1.5cm}
+    
+    
+    {\huge\ A Neuro-Symbolic Approach for Video Anomaly Detection}
+    
+    \vspace{0.5cm}
+    
+   
+    
+    \vspace{3cm}
+    
+   
+\begin{minipage}{0.48\textwidth}
+    \begin{flushleft} \large
+        \emph{Relatori}\\
+        \vspace{0.2cm}
+        Prof. \textbf{Giovambattista IANNI}\\
+        Dott. \textbf{Alessia D. CAMARDA}        
+    \end{flushleft}
+\end{minipage}
+    \hfill
+    \begin{minipage}{0.48\textwidth}
+        \begin{flushright} \large
+            \emph{Candidato}\\
+            \vspace{0.2cm}
+            \textbf{Angelo LAFACE}\\
+            Matricola 246027 
+        \end{flushright}
+    \end{minipage}
+    
+    \vfill
+    
+    
+ 
+    \rule{0.8\textwidth}{0.4pt} \\ 
+    \vspace{0.5cm}
+    {\scshape\Large Anno Accademico 2025--2026 \par}
+    
+\end{titlepage}
+
+\newpage % Nuova pagina
+\tableofcontents
+\thispagestyle{plain} % Disabilita l'intestazione personalizzata nella pagina del ToC
+
+\newpage
+\listoffigures
+%-----
+
+\newpage
+\begin{abstract}
+In this thesis, we explore a neuro-symbolic paradigm for video anomaly detection. The goal of this research is to evaluate the potential of combining neural perception and symbolic reasoning within a unified framework. In particular, we propose a neuro-symbolic approach in which a single-stage object detector is used to extract visual entities from the scene, while Answer Set Programming is employed to identify anomalies that can be directly formalized symbolically through explicit rules. More complex anomalies, which cannot be fully captured at the symbolic level, are instead delegated to a Vision-Language Model for higher-level semantic analysis. The proposed framework aims to support a more interpretable and explainable analysis of anomalous events, while also improving modularity and adaptability in video surveillance scenarios.
+\end{abstract}
+
+\newpage
+
+\pagestyle{plain}
+\chapter{Introduction}   
+\thispagestyle{plain}
+In recent years, deep learning has significantly advanced the field of computer vision, enabling accurate and efficient object detection in both images and videos. In particular, models such as YOLO (You Only Look Once) have shown strong performance in real-time visual perception tasks \cite{redmon2016yolo}. At the same time, the field of video anomaly detection has evolved from traditional approaches based on learning normality patterns toward more flexible methods that increasingly exploit the semantic understanding capabilities of Vision-Language Models (VLMs). These recent approaches are particularly appealing because they are not limited to low-level pattern deviation, but can also reason about higher-level semantic aspects of anomalous events. However, both purely data-driven anomaly detectors and VLM-based solutions present important limitations. Methods based only on learned normality remain strongly dependent on the training distribution, making adaptation to new contexts difficult and limiting explainability. VLM-based approaches, while semantically powerful, are often computationally expensive and may be unsuitable for continuous or resource-constrained deployment. A possible direction to address these limitations is offered by neuro-symbolic artificial intelligence, defined as the integration of neural and symbolic components within a unified framework \cite{Bhuyan2024}. From this perspective, neural models provide perceptual capabilities from raw visual input, while symbolic methods make it possible to represent explicit rules, constraints, and interpretable reasoning processes. In particular, declarative paradigms such as Answer Set Programming (ASP) allow domain knowledge to be encoded through formally defined logical rules that can be modified without retraining the perceptual component.
+
+Starting from these considerations, this thesis explores a neuro-symbolic approach to video anomaly detection inspired by current VAD architectures % \textcolor{red}{Spiega con una breve frase cosa sono le VAD architectures o metti una citazione} 
+\cite{gao2025evolutionvideoanomalydetection}. The proposed pipeline combines a YOLO-based perception module, which extracts structured information from video frames, with an ASP-based reasoning module, which evaluates explicit anomaly conditions over the detected entities. The overall goal is to support a more interpretable, explainable, modular, and adaptable analysis of anomalous events in video surveillance scenarios.
+
+%In addition, when symbolic reasoning alone is insufficient to reach a conclusive decision, the framework can delegate selected candidate situations to a Vision-Language Model for higher-level semantic interpretation. In this way, the symbolic component plays a dual role: it acts both as a decision layer for anomalies that can be directly formalized through explicit rules, and as a filtering mechanism for identifying potentially anomalous situations that require deeper semantic interpretation.
+
+%The main idea is that not all anomalies require the same level of semantic reasoning. Some of them can be directly formalized through symbolic rules and detected without invoking expensive multimodal models. Others, instead, require a richer understanding of actions, context, or intent, and are therefore better suited for VLM-based analysis.
+
+\newpage
+\section{Motivation and Contribution} 
+
+Video anomaly detection has evolved significantly in recent years. Traditional approaches are typically based on learning the notion of normality from the training data and then identifying deviations from that learned distribution at inference time. While effective in constrained settings, these methods remain inherently limited by their dependence on the training definition of normal behavior. As a result, when the notion of normality changes across environments, applications, or over time, the neural component often needs to be retrained.
+
+More recent approaches have started to exploit the reasoning capabilities of Vision-Language Models (VLMs), which are better suited to capture high-level semantics and provide more interpretable assessments of anomalous events. However, these methods introduce new challenges, most notably high computational cost and limited suitability for real-time deployment. Several works have attempted to mitigate this issue through cascaded architectures. For instance, SlowFastVAD \cite{ding2025slowfastvadvideoanomalydetection} combines a lightweight fast detector with a slower RAG-enhanced VLM, so that only a limited number of suspicious or ambiguous video segments are passed to the expensive reasoning stage. This design improves efficiency while preserving the semantic benefits of VLM-based analysis. Nevertheless, this solution still inherits some of the weaknesses of the preliminary filtering stage. Since the fast detector is trained to model normal patterns and detect deviations from them, its decisions remain only partially interpretable and still depend on a learned notion of normality.
+
+In this thesis, we explore a related direction, but replace part of this learned filtering logic with an explicit symbolic component based on Answer Set Programming (ASP). In the proposed framework, objects in the scene are first detected using YOLO, which provides the visual entities on which the symbolic reasoning module operates. Within this architecture, the symbolic component plays a dual role: it directly identifies anomalies that can be formalized through explicit rules, while also acting as a filtering mechanism for situations that, according to user-defined symbolic conditions, may require deeper semantic analysis. When symbolic reasoning alone is not sufficient to reach a conclusive decision, the framework forwards these candidate situations identified through user-defined symbolic conditions to a Vision-Language Model for higher-level semantic interpretation. This design is motivated by the assumption that not all anomalies require the same level of semantic reasoning. Some anomalous events can be directly expressed through symbolic rules and detected without invoking a VLM, whereas more complex cases require a richer understanding of actions, context, or intent and are therefore delegated to VLM-based analysis. In this way, the proposed framework aims to combine lower computational cost than full VLM-based solutions, greater control over what is considered anomalous, and improved interpretability through explicit rule-based modeling. Finally, this thesis discusses the current limitations of the proposed approach and outlines possible future extensions to make it more robust, flexible, and applicable to more complex real-world scenarios.
+\newpage
+\section{Related work}
+To the best of our knowledge, no previous work has directly combined YOLO and Answer Set Programming for video anomaly detection. However, some closely related approaches have explored the integration of visual perception and symbolic reasoning for complex event recognition in videos. A first example is the work by Khan et al. \cite{khan2019event}, who propose a hybrid architecture in which YOLO is used to detect candidate objects from video frames, while event reasoning is performed through Event Calculus encoded under Answer Set semantics. Their approach is applied to the recognition of parking-related events in a surveillance scenario. A later extension of this line of research applies a similar framework to soccer videos. In this case, YOLO is used to extract visual information and simple events, which are then processed through Event Calculus and ASP rules to recognize more complex events such as free kicks and corner kicks \cite{khan2019visual}.
+
+These works are relevant to our thesis because they show that the integration of object detection and symbolic reasoning is feasible and can improve interpretability in video understanding tasks. However, they focus on complex event recognition rather than anomaly detection. Our work differs in that it investigates how a symbolic layer can be used not only to represent events but also to explicitly model anomalous conditions.
+
+\section{Structure of the thesis}
+This work is divided as follows: 
+
+\begin{itemize}
+    \item \textbf{Background}: introduces the fundamental concepts and main approaches related to video anomaly detection, object detection, Vision-Language Models, and Answer Set Programming, providing the theoretical foundations necessary to understand the proposed work.
+    
+    \item \textbf{Proposed Architecture}: presents the proposed neuro-symbolic framework, describing how YOLO is used to detect objects in the scene, how detections are converted into symbolic facts, and how ASP and VLMs are combined to analyze simple and complex anomalies.
+    
+    \item \textbf{Case Studies}: describes the considered application scenarios and the types of anomalies used to evaluate the proposed approach, highlighting how the framework behaves in different contexts.
+    
+    \item \textbf{Results and Discussion}: discusses the results obtained from the considered case studies, analyzing the strengths of the approach, its interpretability, and the trade-offs between efficiency and semantic reasoning. The chapter also examines the main limitations of the proposed framework, outlines possible directions for future work, and summarizes the key findings of the thesis.
+
+    %\item \textbf{Limitations and Future Work}: examines the current limitations of the proposed framework and outlines possible extensions to improve its robustness, scalability, and applicability to more complex real-world scenarios.
+    
+    %\item \textbf{Conclusion}: summarizes the main contributions of this thesis and highlights the key insights emerging from the proposed hybrid approach.
+\end{itemize}
+
+
+
+\chapter{Background}
+This chapter introduces the fundamental concepts required to understand the proposed work. In particular, it reviews the main topics on which the thesis is based, including object detection, video anomaly detection, Vision-Language Models, and Answer Set Programming. These components provide the theoretical and methodological foundation for the neuro-symbolic framework presented in the following chapters.
+%\textcolor{red}{è necessario parlare di "hybrid" approach? Io continuerei ad utilizzare la terminologia "neuro-symbolic" o a parlare direttamente di "framework". Fixed: "neuro-symbolic framework"}
+
+\section{Object Detection}
+In recent years, the rapid evolution of deep learning techniques has significantly influenced many domains of artificial intelligence. Among these, computer vision has experienced remarkable progress, particularly in the area of object detection. This progress has enabled the automation of tasks that traditionally required human supervision, such as surveillance and monitoring systems \cite{abba2024surveillance}. In this context, object detection refers to the task of identifying the objects present in an image while simultaneously determining their class and location.
+
+Over time, different algorithmic paradigms have been proposed to address this task, ranging from traditional handcrafted-feature-based methods to modern deep learning architectures. The following subsection briefly reviews the main stages in this evolution, starting from early handcrafted-feature-based approaches.
+%\textcolor{red}{Se accenni a "handcrafted-feature-based methods" dovresti darci anche una definizione di base per il lettore che non sa cosa significhi. (Dato che ne parli meglio sotto, magari specifica al lettore perlomeno che nella successiva subsection troverà maggiori info) Volendo poi potresti anche metterci una citazione, ma non necessariamente.}
+
+\subsection{Algorithms}
+\subsubsection{Early machine learning approaches}
+%\textcolor{red}{Magari potremmo specificare anche qui nel titolo che gli approcci di cui stai parlando in questa subsection sono approcchi di machine learning}
+Early object detection approaches rely on handcrafted features combined with traditional machine learning techniques. In these methods, the representation of visual content is not learned automatically from raw data, but is largely determined by manually designed features and predefined processing strategies.
+Typically, these algorithms involve three main steps: 
+\begin{itemize}
+    \item identification of the possible regions where the object may be located;
+    \item feature extraction from the identified region;
+    \item classification of the region using a classifier.
+\end{itemize}
+A few algorithms of this type include Viola-Jones, HOG+SVM, and Deformable Part Models \cite{electronics14061104}. Many of these approaches are based on a sliding-window strategy, in which a classifier is repeatedly applied to image patches extracted at regular positions and scales across the entire image \cite{s25010214, redmon2016yolo}. Although conceptually simple, this approach uses a "brute-force" method in practice, leading to high computational costs and a considerable number of false positives \cite{s25010214,zhao2019objectdetectiondeeplearning}. Moreover, since the detector processes each window independently, it only processes the local information contained within each specific region without effectively exploiting the global context of the scene. As a result, these methods often struggle to model contextual relationships between objects and their surroundings. %\textcolor{red}{Qui con early approaches ti riferisci sempre a quelli handcrafted features? Metterei qualcosa per renderlo più chiaro, altrimenti sembra che parli di altro. Tipo "these" o "the former".} 
+These approaches were effective in controlled scenarios, but in some cases, they showed significant limitations in terms of robustness and generalization when dealing with highly variable and complex environments \cite{electronics14061104}. More generally, traditional machine learning approaches depended heavily on manually designed features, which limited their flexibility and made them less suitable for handling the diversity of real-world visual data. These limitations motivated the transition toward more advanced learning-based methods capable of automatically learning feature representations directly from data \cite{s25010214}. 
+% TODO: \textcolor{red}{Un'altra cosa, credo si possa specificare ancora un po' di più che in questo caso le regioni etc erano identificate o altro MANUALMENTE, perchè altrimenti si avverte poco il passaggio di "timone" da machine a deep learning}
+
+\subsubsection{Deep learning-based approaches}
+
+Unlike traditional methods, which relied on manually designed features, deep neural networks can automatically learn hierarchical feature representations directly from raw image data. This capability has helped bridge the semantic gap, significantly improving both detection accuracy and generalization across images acquired under different conditions and in several environments \cite{s25010214}.
+
+To provide a clearer overview of this field, deep learning-based object detection algorithms can be broadly divided into two main historical categories: two-stage detectors and one-stage detectors.
+
+\begin{itemize}
+    \item \textbf{Two-stage detectors}: These models were the first to demonstrate the superiority of deep learning approaches in object detection. They operate in two sequential phases. First, they generate a set of region proposals that are likely to contain objects. Then, a convolutional neural network (CNN) extracts features from these candidate regions, classifies them, and refines the coordinates of the corresponding bounding boxes \cite{zhao2019objectdetectiondeeplearning}. These models generally achieve excellent performance in terms of accuracy and localization, but their multi-stage pipelines make them computationally expensive and less suitable for real-time applications \cite{zhao2019objectdetectiondeeplearning}.
+    
+    \item \textbf{One-stage detectors}: Developed to address the need for real-time object detection, these models remove the region proposal stage. Instead, they formulate object detection as a single regression problem, directly predicting bounding boxes and class probabilities in a single forward pass over the entire image. This design makes them significantly faster and more suitable for real-time scenarios, although early versions often involved a trade-off in accuracy compared with two-stage approaches.
+\end{itemize}
+
+In the context of this thesis, YOLO is adopted as object detector due to its real-time capabilities and its ability to provide accurate detections with a low computational cost.
+
+\subsection{YOLO}
+YOLO (You Only Look Once) is a family of one-stage object detection algorithms designed to perform object localization and classification in a single forward pass of a neural network. Unlike two-stage detectors, which first generate candidate object regions and then classify them, YOLO directly predicts bounding boxes and class probabilities from the input image. This design makes it particularly suitable for real-time applications, where both speed and accuracy are essential.
+Indeed, the YOLO family has become one of the most widely adopted object detection approaches due to its favorable trade-off between detection accuracy and computational efficiency. For this reason, it has been widely employed in domains such as video surveillance, autonomous driving, robotics, and intelligent monitoring systems.
+
+From an operational perspective, YOLO analyzes the image globally and predicts a set of bounding boxes, confidence scores, and class probabilities. Each bounding box is associated with a confidence value that reflects the likelihood of the presence of an object and the quality of its localization. To eliminate redundant detections, post-processing methods such as Non-Maximum Suppression are typically applied \cite{redmon2016yolo}. Over the years, the YOLO family has evolved through several versions, introducing improvements in network architecture, feature extraction, and training strategies. These developments have progressively increased both detection performance and inference speed, making YOLO a strong reference model in modern real-time object detection. In the context of this thesis, YOLO plays the role of the perception module. It is used to detect the objects in the scene and their positions, so that this information can later be used by higher-level reasoning components for context understanding and anomaly detection.
+
+\newpage
+
+\section{Answer Set Programming}
+Answer Set Programming (ASP) is a declarative programming paradigm designed to address complex combinatorial and knowledge-representation problems. Instead of specifying step-by-step procedures, ASP allows the user to describe a problem in terms of logical rules, facts, and constraints. A typical ASP rule has the form \texttt{head :- body.}, which can be read as “the head is true if the body is true”. In this way, the programmer models the domain by defining which conditions hold, which relationships exist among entities, and which configurations are admissible.
+
+From a syntactic perspective, ASP programs are composed of a finite collection of facts, rules, and, optionally, constraints. Facts represent pieces of information that are assumed to be true. More precisely, a fact is a ground atom, that is, an atom containing no variables and therefore representing a fully specified statement. For instance, \texttt{person(p1)} is a fact stating that \texttt{p1} is a person, where \texttt{person} is the predicate symbol and \texttt{p1} is a constant. More generally, an atom consists of a predicate symbol, optionally followed by a sequence of terms, which may be constants or variables. For example, \texttt{object(ID, Class, X, Y, T)} is an atom in which all terms are variables. Rules, unlike facts, may contain variables and are used to derive new information from existing knowledge. ASP also allows the use of the special symbol \texttt{\_}, which denotes an anonymous variable. This notation is used in the body of a rule when the value of a term is irrelevant and does not need to be referenced elsewhere. Predicates are identified by their name and arity, where the arity denotes the number of arguments of the predicate. For example, \texttt{object/5} denotes a predicate named \texttt{object} with five arguments, while \texttt{area/2} denotes a predicate named \texttt{area} with two arguments. In the context of this thesis, this notation will be used to refer explicitly to predicates and their arity. ASP also provides constructs such as aggregates (e.g., \texttt{\#count}, \texttt{\#min}, \texttt{\#max}), which allow the expression of conditions based on multiple matching facts rather than on a single fact alone. In this thesis, these constructs are used to express conditions that depend on collections of facts rather than on individual facts alone.
+
+From a semantic perspective, ASP is based on the notion of stable models. Given a program, an ASP solver computes its stable models, each of which is a set of atoms representing one possible interpretation of the program. These models are called answer sets and represent the results of the computation.  
+
+One of the main strengths of ASP lies in its ability to naturally represent incomplete information, defaults, exceptions, and non-monotonic reasoning. This makes it particularly suitable for domains in which knowledge may be partial or evolving. In the context of anomaly detection, ASP can be used to formalize normal and abnormal behaviors through logical conditions. Rather than relying only on statistical regularities, the system can explicitly encode domain knowledge about what is expected, allowed, or forbidden. An anomaly can then be identified as a situation in which observed data violate these expected patterns or satisfy conditions associated with abnormal behavior. This is especially useful when anomalies are not merely rare events, but situations that must be recognized on the basis of structured rules, contextual relationships, or expert-defined conditions. Therefore, ASP offers an interpretable and flexible framework for anomaly detection, particularly in scenarios where explainability is important and where anomalous behavior depends on complex logical interactions among multiple factors.
+
+% %Once a problem is encoded, an ASP solver computes one or more answer sets, each of which represents a possible solution consistent with the given rules and constraints.
+%\textcolor{red}{Se parli di answer set devi specificare perlomeno che stai intendendo i risultati della computazione.}
+%\textcolor{red}{Poi, come ti dicevo, se riesci a metterci qualcosina su sintassi e semantica, sarebbe meglio.}
+%\textcolor{red}{se usi area/2 dovresti specificare che con /num indichi l'arità. Volendo puoi farlo direttamente nella parte di answer set programming nel background}
+%\newpage
+
+\section{Video Anomaly Detection}
+Anomaly detection refers to the task of identifying events or patterns that deviate from expected behavior within a specific data context \cite{Abdalla2025}.
+
+Over the last decade, Video Anomaly Detection (VAD) has evolved considerably, moving from traditional deep learning architectures toward more recent multimodal approaches, including Multimodal Large Language Models (MLLMs). This evolution reflects the growing need to capture not only low-level motion and appearance cues, but also higher-level semantic and contextual information.
+
+Before introducing the main VAD approaches, it is useful to clarify some general terminology that will be used throughout this chapter. In machine learning, the term supervision refers to the type and amount of labeled information available during model development. For example, methods may rely on fully labeled data, weak labels, only normal samples, or no labels at all. Closely related to this, the term learning paradigm refers to the general training setting adopted by a method, that is, how the model learns from the available data. Finally, training denotes the phase in which a model is developed or adapted using data, while inference denotes the phase in which the trained model is applied to new unseen inputs in order to produce predictions. %\textcolor{red}{parli spesso di learning e questa volta anche di supervision ma non ne hai mai detto niente prima, invece di dare completamente per scontato che l'autore conosca il deep learning, perchè non fai una section anche per questo all'inizio? per parlarne in modo generale e dare giusto qualche definizione dato che poi usi questi termini}
+
+Existing methods can be categorized according to both their level of supervision and the learning paradigm they adopt. Figure ~\ref{fig:vad_paradigms} provides an overview of the main training and inference settings considered in the literature. The following sections review these approaches and highlight their main characteristics.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\linewidth]{vad.png}
+    \caption[Overview of the different training and inference settings adopted in video anomaly detection.]{Overview of the different training and inference settings adopted in video anomaly detection. Each setting differs in the type of input data and annotation level required during training and testing. Adapted from \cite{gao2025evolutionvideoanomalydetection}.}
+    \label{fig:vad_paradigms}
+\end{figure}
+
+The following sections are mainly based on the survey presented in \cite{gao2025evolutionvideoanomalydetection},  
+which provides a comprehensive overview of recent approaches in video anomaly detection.
+
+
+\subsection{Deep neural
+network-based architectures}
+\subsubsection{Fully Supervised}
+This paradigm frames anomaly detection as a standard classification task. Models are trained using datasets where both normal and anomalous events are explicitly and precisely annotated at the frame or pixel level.
+The primary limitation is the extreme difficulty and cost of obtaining accurately labeled data. Since anomalies are inherently rare and unpredictable, collecting a comprehensive dataset is highly impractical. Furthermore, these models suffer from the "open-set" problem: they perform well on predefined anomalies but struggle to generalize to unseen anomalous events.
+
+\subsubsection{Weakly Supervised}
+This approach alleviates the heavy annotation task by using only "video-level" labels, meaning the system knows a video contains an anomaly but does not know exactly when it occurs. Due to the nature of the labels, the optimization process often involves "blind guessing" and produces noisy predictions.
+
+\subsubsection{Semi-Supervised}
+To bypass the need for anomalous training data, these models are trained exclusively on normal videos. The main idea is that the trained model learns how normality appears, and during the test phase, an event is considered anomalous when it significantly deviates from the learned representation of normal behavior.
+Since semi-supervised methods are trained only on normal data, they are highly sensitive to environmental changes and tend to misclassify rare but completely normal behaviors as anomalies, leading to high false-positive rates.
+
+\subsubsection{Unsupervised}
+Unsupervised video anomaly detection aims to identify anomalous events directly from completely unlabeled videos, without relying on any form of supervision. In this paradigm, no explicit distinction between training and testing data is required. However, the absence of labeled data makes the learning process more challenging. Unsupervised methods are typically more complex to design and optimize, and they often achieve lower detection performance compared to supervised or semi-supervised approaches.
+
+\subsection{Emerging architectures}
+%\textcolor{red}{RICORDA DI METTERE QUALCOSA QUI}
+%Qui bisogna parlare di open-set, open-vocabulary e dei VLM (valutare se ha senso l'immagine inserita, potrebbe non essere coerente)
+
+
+\subsubsection{Open-set and Open-vocabulary}
+Open-set video anomaly detection aims to detect anomalous events that were not observed during training. Unlike traditional closed-set settings, where anomaly categories are assumed to be known in advance, open-set VAD requires the model to generalize to previously unseen anomalies. In this paradigm, the objective is typically not to identify the exact category of the unseen anomaly, but rather to recognize it as anomalous. This makes open-set VAD particularly relevant for real-world applications, where anomaly types are diverse, unpredictable, and difficult to enumerate exhaustively in advance. With the rapid development of vision-language models (VLMs) and large language models (LLMs), recent research has moved the open-set setting toward more flexible paradigms, such as training-free and instruction-tuned VAD.
+
+In contrast, open-vocabulary VAD focuses on the semantic openness of anomaly definitions. Rather than restricting the model to a fixed set of anomaly categories, this paradigm aims to recognize anomalous events expressed through free-form natural language descriptions. As a result, users can specify anomaly criteria in a more flexible way, without requiring all anomaly types to be predefined during training.
+
+\subsubsection{Training-free}
+Training-free video anomaly detection is a paradigm that leverages the prior knowledge and semantic reasoning capabilities of pre-trained vision-language models, multimodal large language models, and large language models to detect anomalies without requiring additional training. Traditionally, video anomaly detection has been affected by the imbalance between normal and anomalous samples, as well as by the high cost of data annotation. Training-free approaches aim to mitigate these limitations by exploiting the general knowledge already embedded in large pre-trained models.
+
+A typical training-free pipeline first uses an MLLM to perform video captioning or video question answering on the input video, producing textual descriptions of the observed events. These descriptions are then evaluated against human-provided prompts or rules to determine whether the events are anomalous. Because anomalies typically account for a very small fraction of a video's total duration, and because these models have strict computational constraints, directly feeding an entire video into a model rarely produces satisfactory results. For this reason, most training-free methods adopt a segment-wise or frame-wise video feeding strategy, in which the video is divided into smaller parts before semantic analysis and reasoning. Overall, this paradigm relies on the semantic understanding and reasoning capabilities of large pre-trained models, particularly MLLMs and LLMs, and offers high flexibility and strong generalization across scenarios, although at the cost of higher computational requirements.
+
+
+\subsubsection{Instruction Tuning}
+Unlike training-free VAD, which relies only on prompting pre-trained models, instruction-tuned VAD adapts large models to anomaly detection tasks by using anomaly-related datasets and task instructions. This allows the model to transfer its general knowledge to the target domain and to better capture the semantic and spatiotemporal characteristics of abnormal events.
+
+This paradigm relies on the construction of a high-quality anomaly video dataset paired with textual annotations, such as video descriptions or question-answer pairs, which are then used to adapt the models to the target task. According to the literature, instruction-tuned VAD can generally be realized through two main strategies:
+
+\begin{itemize}
+    \item \textbf{Fine-tuning LLMs/MLLMs}: in this approach, the large model is directly fine-tuned on anomaly-related datasets and task instructions, so that it can better learn the semantic, temporal, and contextual characteristics of anomalous events.
+    \item \textbf{Frozen LLM/MLLM and Efficient Module Tuning}: instead of fine-tuning the entire large model, which is computationally expensive, the model is kept frozen, and only lightweight modules are tuned. For example, a video sampler can be trained to identify the frames or segments that are more likely to contain anomalies. The intuition behind this strategy is that processing the entire video with a large model is costly and may dilute the most relevant anomaly cues. By focusing only on the most informative parts of the video, the system can preserve more useful anomaly evidence while improving efficiency.
+\end{itemize}
+
+
+\newpage
+\chapter{Proposed Architecture}
+%\textcolor{red}{Di nuovo hybrid, perchè non usi neuro-symbolic?: Fixed "neuro-symbolic architecture"}
+This chapter presents the proposed neuro-symbolic architecture for video anomaly detection. The framework is designed to reduce the reliance on expensive semantic reasoning based on Vision-Language Models (VLMs) while preserving the ability to analyze complex events. To this end, the pipeline is structured into two main stages. First, a perception module detects relevant objects in the scene and extracts symbolic information from visual input. Then, a reasoning module processes this information through manually defined ASP rules to identify anomalies that can be directly formalized at the symbolic level. Events that cannot be conclusively assessed in this way are forwarded to a VLM for higher-level semantic interpretation.
+
+As an example, we consider the UCSD Ped1 and Ped2 datasets \cite{Mahadevan.anomaly.2010}, where normal scenes typically consist of pedestrians walking along sidewalks. In this context, anomalous events may arise either from the presence of unexpected objects, such as bicycles, carts, or skateboards, or from unusual behaviors, such as riding a skateboard along the walkway.
+
+\begin{figure}[h]
+    \centering
+    \begin{subfigure}[b]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{images/ped/rider.png}
+        \caption{Rider}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{images/ped/skater.png}
+        \caption{Skater}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{images/ped/cart.png}
+        \caption{Cart}
+    \end{subfigure}
+    \caption{Examples of anomalous events in the UCSD Pedestrian dataset.}
+    \label{fig:ucsd-anomalies}
+\end{figure}
+
+This example highlights an important aspect of the proposed approach. Some anomalies can be considered relatively simple, since they can be  directly detected at the symbolic level through object detections and basic contextual rules. For instance, the presence of a bicycle in a pedestrian-only area can be directly formalized as an anomaly through symbolic rules. Other situations, however, cannot be determined from object detections alone, since they require a broader understanding of the scene and of the actions being performed. In these cases, the symbolic layer is not used to directly confirm the anomaly, but rather to identify candidate situations that may require deeper semantic interpretation. To enable this process, the user must define both: (i) a symbolic rule specifying the conditions under which a situation should be considered potentially anomalous, and (ii) a textual description of the event to be verified. The symbolic rule is used to detect candidate cases in the structured scene representation, while the textual description specifies for the Vision-Language Model what kind of situation it should assess. For example, deciding whether a person is loitering does not depend only on detecting a person in a certain area, but also on understanding whether that person is staying there in a suspicious or unusual way. A symbolic rule may therefore identify situations in which a person remains in the same area for a certain amount of time, marking them as candidate anomalies. These candidate situations, together with the corresponding user-defined textual description, are then passed to the VLM, which performs a higher-level interpretation of the scene. In this sense, the proposed framework shares some similarities with approaches based on user-defined textual specifications and selective filtering strategies, since only potentially relevant situations are forwarded for higher-level semantic interpretation.
+%\textcolor{red}{Come viene ricavata la descrizione testuale della scena? Poi, non è ben chiaro l'esempio, qual è il punto? Volevi far capire quali sono i casi trivial? Quelli non trivial? Devi specificare meglio}
+
+A key motivation behind this design is the need for contextual adaptability. In many existing approaches, the notion of anomaly is implicitly determined by the training data. As a consequence, changes in the operational context often require retraining the neural component. In the proposed framework, part of this adaptation can instead be handled at the symbolic level by modifying the ASP rules that define anomalous conditions. This not only makes the system easier to control and adapt to changing environments, but also improves its interpretability, since anomalous decisions can be linked to explicit symbolic conditions rather than being produced solely by a black-box model. For this reason, the proposed pipeline is particularly suitable for scenarios in which anomaly detection must be not only effective but also understandable and justifiable, especially in contexts where relying exclusively on deep learning models may be undesirable.
+
+
+From an operational perspective, the pipeline is organized into discrete reasoning steps. A reasoning step corresponds to the complete processing of a single frame and includes object detection, symbolic reasoning, and, when anomaly candidates are produced, their optional dispatch to the Vision-Language Model (VLM) for further inspection. Each reasoning step is associated with a frame identifier \texttt{T}, represented as a positive integer that increases monotonically at every step.
+
+The following sections describe the main components of the pipeline in more detail, starting from the perception module, which is responsible for extracting structured information from the visual input. Figure \ref{fig:pipeline_overview} provides a general overview of the proposed pipeline and highlights the interaction among its main components. Some elements shown in the figure are not analyzed in depth in the following discussion. In particular, the Frame Storage module is responsible for retrieving the frames that may be required by the VLM when candidate anomalies are selected for further semantic analysis. In the current implementation, this functionality is handled in RAM through a buffer of 80 frames. The callbacks represented in the figure are also not discussed in detail, as they mainly serve as implementation-level mechanisms for handling the outputs produced by the symbolic reasoner and by the VLM once they become available.
+
+%\newpage
+The proposed architecture has been implemented as a proof-of-concept, and the corresponding source code is publicly available at \url{https://github.com/angelo-lf/Neuro-Symbolic-Video-Anomaly-Detection}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1\linewidth]{Diagramma senza titolo.drawio (5).pdf}
+    \caption{Overview of the proposed neuro-symbolic pipeline for video anomaly detection.}
+    \label{fig:pipeline_overview}
+\end{figure}
+
+
+
+\section{Perception module}
+
+The perception module is based on YOLO and takes as input either a single image or a video stream. Optionally, it can also receive a set of manually defined semantic regions associated with the scene. Each region is represented as a polygon with a semantic label, such as sidewalk, bike lane, or car lane. The semantic type of each region is provided as input to the pipeline.
+
+At each reasoning step, YOLO processes the current frame and detects the objects present in the scene. For each detection, the module returns a tracking identifier assigned by YOLO's tracking component, the predicted class, and the corresponding bounding box.
+%\textcolor{red}{Magari bisognerebbe specificare cosa intendi con tracking identifier. Poi, nella frase successiva, cosa intendi che l'identificativo rimane stabile? Da specificare}
+This identifier is used to associate detections of the same physical object across consecutive frames, thereby allowing the same physical object to be followed over time. These detections are then converted into symbolic facts. In particular, each tracked detection is represented through a predicate of the form:
+
+\begin{center}
+\texttt{object(ObjectID, ClassName, X, Y, T)}
+\end{center}
+
+where \texttt{ObjectID} is the identifier assigned by YOLO's tracking component, \texttt{ClassName} denotes the predicted object class, \texttt{X} and \texttt{Y} denote the cartesian coordinates of the center of the detected bounding box, and \texttt{T} denotes the frame associated with the current reasoning step. The coordinate system follows the standard image convention, with the origin located at the top-left corner, the $x$-axis increasing from left to right, and the $y$-axis increasing from top to bottom.
+%\textcolor{red}{X e Y sarebbero coordinate cartesiane? Se si, qual è il punto di origine del piano? Da specificare}
+
+If semantic regions are provided, the module also produces facts describing the regions and the spatial relation between detected objects and regions:
+
+\begin{center}
+\texttt{area(AreaID, AreaType)}
+\end{center}
+
+\begin{center}
+\texttt{in\_area(AreaID, ObjectID, T)}
+\end{center}
+
+
+The predicate \texttt{area/2} represents the semantic regions given as input, where \texttt{AreaType} specifies the meaning associated with the region. The predicate \texttt{in\_area/3} is instead derived at each reasoning step on the basis of the detections produced for the current frame. Semantically, \texttt{in\_area(AreaID, ObjectID, T)} states that the object identified by \texttt{ObjectID} is located within the region \texttt{AreaID} in the \texttt{T} frame associated with the current reasoning step.
+
+\section{Reasoning module}
+The reasoning module is the component responsible for evaluating the symbolic rules of the pipeline. In particular, we use Clingo as the ASP solver to ground the program and compute the answer sets at each reasoning step. Starting from the input predicates \texttt{object/5}, \texttt{in\_area/3}, and the predicate \texttt{current\_frame(T)} identifying the frame currently under analysis, it enables the representation and detection of a wide range of complex event patterns.
+
+By default, the pipeline is stateless with respect to previous frames: facts derived or received at one reasoning step are not automatically available in subsequent ones. To support temporal reasoning, we introduce the directive
+
+\begin{center}
+    \texttt{\#persist predicate/arity N}
+\end{center}
+
+where \texttt{N} can be either a positive integer or \texttt{ALL}. Its function is to preserve a fact, whether received as input or derived during reasoning, for the next \texttt{N} reasoning steps. When \texttt{ALL} is specified, the fact remains available for all subsequent reasoning steps unless explicitly removed.  It should be noted that this directive is not a standard construct of Clingo, but a custom mechanism implemented in our framework to model persistence across reasoning steps.
+
+Within this module, four special predicates are introduced:
+
+\begin{itemize}
+    \item \texttt{anomaly(ID, AnomalyType, T)}: denotes an anomaly directly recognized by the reasoning module in the frame identified by \texttt{T};
+    \item \texttt{candidate\_anomaly(ID, AnomalyType, T)}: denotes a single-frame anomaly candidate detected in the frame identified by \texttt{T};
+    \item \texttt{candidate\_anomaly(ID, AnomalyType, T1, T2)}: denotes an anomaly candidate identified over the temporal interval from frame \texttt{T1} to frame \texttt{T2};
+    \item \texttt{candidate\_description(AnomalyType, "...")}: provides the textual description associated with a given anomaly type, later used as contextual input for the VLM.
+
+    %\item \texttt{candidate\_description(AnomalyType, "...")}: provides the textual description associated with a given anomaly type, later used as contextual input for the VLM. Unlike the other predicates, this predicate is not derived by the reasoning module, but is explicitly specified by the user in the encoding for each anomaly type. %\textcolor{red}{Se non sbaglio questo predicato lo popoli tu mentre gli altri vengono derivati, giusto? Specifica questa cosa}
+\end{itemize}
+
+The first three predicates are not intended as raw input facts, but as predicates whose instances are derived by the reasoning module according to user-defined ASP rules. In other words, the user specifies the logical conditions under which a situation should be recognized either as a confirmed anomaly or as a candidate anomaly, and the reasoning process derives the corresponding atoms when those conditions are satisfied. By contrast, \texttt{candidate\_description/2} is not derived by the reasoning module. It is explicitly provided by the user as a fact in the encoding and serves as a textual specification of the anomaly type to be passed to the VLM.
+
+Here, \texttt{ID} is a symbolic identifier used to refer to the entity, object, or event instance involved in the anomaly. In most cases, it corresponds to the tracked object identifier appearing in \texttt{object/5}. However, some anomalies may concern the entire frame rather than a specific tracked object. In such cases, the frame identifier itself may be used as the reference entity.
+
+The \texttt{candidate\_anomaly} predicates are used to represent situations that cannot be conclusively classified as anomalous through detections and symbolic rules alone. In these cases, the available symbolic evidence is insufficient to determine whether the observed event should be considered anomalous. Such cases are therefore forwarded to the VLM, which receives the associated contextual description and performs a higher-level semantic interpretation of the scene.
+
+%\newpage
+\section{VLM module}
+The VLM module is responsible for identifying anomalies that cannot be directly classified through symbolic rules. In our pipeline, the module receives a candidate anomaly together with its associated description. The relevant video frames are retrieved based on the temporal range associated with the candidate anomaly. More specifically, when \texttt{candidate\_anomaly/4} is produced, the temporal interval $T1..T2$ is used to retrieve the corresponding sequence of frames. Similarly, when \texttt{candidate\_anomaly/3} is produced, its temporal reference is used to retrieve a single frame.
+
+The retrieved frame data are then provided to the VLM, together with the anomaly description and the following system prompt:
+\newpage
+\begin{lstlisting}[language={}, caption={System prompt used for the VLM module}, label={lst:vlm_prompt}]
+You are a visual anomaly detection assistant.
+You will be given one or more video frames and a description of a potential anomaly.
+Analyze the frames and respond ONLY with a valid JSON object in the following format:
+
+{
+  "anomaly": <true or false>,
+  "reason": "<concise explanation of your decision>"
+}
+\end{lstlisting}
+
+To illustrate the role of the VLM module, we consider the example shown in Figure~\ref{fig:knife_example}. From the perspective of YOLO, especially when using a detector trained on the COCO (\textbf{C}ommon \textbf{O}bjects in \textbf{Co}ntext) dataset \cite{cocodataset}, the scene can only be described in terms of detected object classes, such as person and knife. However, these detections alone are not sufficient to establish whether the situation is actually anomalous, since the semantic relation between the detected objects and the overall context of the scene remains ambiguous. In particular, the presence of a knife near a person does not necessarily imply an anomaly. For example, the knife may be used for cooking or another ordinary domestic activity, or it may instead indicate a potentially dangerous situation. Therefore, the scene is ambiguous because the same set of detected objects may correspond to different semantic interpretations. This distinction cannot be inferred directly from the perception and reasoning module alone, since these provide information about the presence of objects in the scene, but not about their actual use or the intention underlying the observed action.
+%\textcolor{red}{Come mai la scena è ambigua? Spiega} 
+%\textcolor{blue}{Ho provato a dare una spiegazione: punto chiave ad un insieme di oggetti rilevati appartengono diverse interpretazioni semantiche}
+
+For this reason, the \texttt{candidate\_anomaly} rule can be written to capture situations of potential harmful behavior, which, when derived, is then delegated to the VLM for further classification and explanation. For example, we defined the following rules:
+
+%\newpage
+\begin{lstlisting}[language=Prolog, caption={ASP rules for generating candidate anomalies in knife-related situations}, label={lst:knife_candidate}]
+candidate_anomaly(T, harmful_behaviour, T) :-
+    current_frame(T),
+    object(_, person, _, _, T),
+    object(_, knife, _, _, T).
+
+candidate_description(
+    harmful_behaviour, "A knife has been detected near a person. Determine whether the scene indicates a potentially dangerous situation.").
+\end{lstlisting}
+
+In this case, the anomaly is associated with the entire frame rather than with a specific tracked object. For this reason, the frame identifier itself, namely \texttt{T}, is used as the first argument of \texttt{candidate\_anomaly/3}, while the predicate \texttt{current\_frame(T)} is used in the rule body to identify \texttt{T} as the current frame.
+%\textcolor{red}{In questo caso hai usato T, non currentframe(t), quindi non è rappresentato da currentframe(T) ma solo da T. Fixed: ho riscritto menzionando che current_frame appare nel body e viene usato in testa come primo argomento}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.6\linewidth]{images/examples/knife.jpg}
+    \caption{Example of a frame-level candidate anomaly involving a person and a knife.}
+    \label{fig:knife_example}
+\end{figure}
+
+This example is extracted from a synthetic video sequence of approximately 180 frames, in which a person enters the scene and picks up a knife. In this specific example only, the entire pipeline was executed once every 30 frames to avoid unnecessary invocations of the VLM. Indeed, running the pipeline on every frame would have produced many duplicate queries, offering limited additional information while increasing the likelihood of reaching rate limits. By contrast, in all the other examples, the pipeline was executed on every frame. The results produced by the VLM on these sampled frames are reported in Table~\ref{tab:knife_results}. This experiment was conducted using the \texttt{gemma-3-27b-it} model, whereas all the other experiments presented in this thesis were carried out using \texttt{gemini-2.5-flash}. %\textcolor{red}{Dovresti specificare in quali esperimenti hai usato gemma e in quali hai usato gemini.} Fixed: solo questo esperimento è stato fatto con gemma, tutti gli altri (u turn e door entry con gemini)
+
+\begin{table}[h]
+\centering
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{|c|p{9cm}|c|}
+\hline
+\textbf{Frame Number} & \textbf{Description} & \textbf{Verdict} \\ \hline
+30 &
+Knife is placed near a person in a kitchen, potentially indicating a dangerous situation. &
+Anomaly \\ \hline %$^{*}$
+
+90 &
+Person is preparing food with a knife on a cutting board, a common and safe activity. &
+Normal \\ \hline
+
+120 &
+The person is actively using the knife for food preparation on a cutting board, indicating normal kitchen activity. &
+Normal \\ \hline
+
+150 &
+Person is holding a knife near a cutting board in a kitchen, suggesting food preparation, not an immediate threat. &
+Normal \\ \hline
+
+180 &
+Person is actively using the knife for food preparation on a cutting board, indicating normal kitchen activity. &
+Normal \\ \hline
+\end{tabular}
+
+%\vspace{4pt}
+%\parbox{0.95\linewidth}{\footnotesize $^{*}$ This result demonstrates the impact of prompt engineering in guiding the VLM toward correct semantic interpretation. \textcolor{red}{Dovresti specificare meglio cosa intendi qui}}
+
+\caption{VLM outputs for the sampled frames of the knife-handling video.}
+\label{tab:knife_results}
+\end{table}
+
+\newpage
+\chapter{Case Studies}
+This chapter analyzes a set of case studies designed to evaluate the behavior of the proposed framework in different scenarios involving anomalous events. The considered case studies have been selected to represent diverse yet controlled situations, with the goal of illustrating how the framework operates under different conditions.
+
+In particular, they are designed to emphasize the distinction between anomalies that can be directly captured through symbolic rules and those that require higher-level semantic reasoning through a Vision-Language Model. It is important to note that these case studies do not aim to provide a comprehensive quantitative evaluation, but rather to offer a qualitative analysis of the strengths and limitations of the proposed approach.
+
+\section{Street Scene dataset}
+The Street Scene dataset \cite{Jones2020feb2} contains more than 200,000 high-resolution video frames captured by a static camera overlooking a two-way urban road. The observed scene includes sidewalks, bike lanes, and vehicle lanes, thus providing a structured environment in which normal and anomalous behavior can be clearly distinguished.
+
+The test set contains 205 anomalous events grouped into 17 categories. The training videos define the normal activity patterns of the scene. For example, pedestrians are expected to walk on sidewalks, while vehicles are expected to remain within their designated areas. In this context, anomalies can be defined as events that violate these scene-specific expectations.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\linewidth]{images/street_scene/street scene.jpg}
+   \caption[Example frame from the Street Scene dataset.]{Example frame from the Street Scene dataset. The scene includes sidewalks, bike lanes, and vehicle lanes observed from a fixed surveillance viewpoint.}
+    \label{fig:streetscene_frame}
+\end{figure}
+
+Examples of anomalous events in this dataset include:
+\begin{itemize}
+    \item pedestrians crossing outside designated pedestrian areas,
+    \item pedestrians loitering in the scene,
+    \item bicycles moving outside bike lanes,
+    \item cars performing illegal U-turns,
+    \item cars leaving their designated lanes,
+    \item rare events such as a dog appearing on the sidewalk or a motorcycle entering a pedestrian area.
+\end{itemize}
+
+The spatial organization of the scene makes this dataset particularly suitable for a neuro-symbolic interpretation. Since the environment is composed of regions with different functional roles, these regions can be explicitly modeled as semantic areas and used as contextual knowledge during reasoning. In this way, anomaly detection is not based only on object presence, but also on whether an object appears in a scene region that is semantically compatible with its expected behavior.
+
+The following sections present a set of preliminary encodings for different types of anomalies. These were developed empirically and are intended to illustrate the feasibility of the proposed approach rather than to provide a complete formalization.
+
+\subsection{Definition of semantic areas}
+
+To support symbolic reasoning, the scene is manually partitioned into semantically meaningful regions. In particular, we distinguish three main types of areas: sidewalks, bike lanes, and car lanes. This partition allows object detections to be associated with the part of the scene in which they occur, making it possible to formalize context-dependent anomalies.
+
+Figure~\ref{fig:streetscene_semantic_areas} shows the semantic regions manually defined from the Street Scene dataset. From left to right, the following areas have been defined:
+\begin{itemize}
+    \item \texttt{area(area0, sidewalk).}
+    \item \texttt{area(area1, bikelane).}
+    \item \texttt{area(area2, carlane).}
+    \item \texttt{area(area3, carlane).}
+    \item \texttt{area(area4, bikelane).}
+    \item \texttt{area(area5, sidewalk).}
+\end{itemize}
+
+
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\linewidth]{images/street_scene/semantic_areas_v2.png}
+    \caption[Semantic regions in the Street Scene dataset.]{Manually defined semantic regions used in the scene: sidewalks are shown in orange, bike lanes in green, and car lanes in blue.}
+    \label{fig:streetscene_semantic_areas}
+\end{figure}
+
+\subsection{Encoding of anomalous events}
+
+Once the semantic areas have been defined, object detections can be mapped into symbolic facts and evaluated through ASP rules. As a first example, we consider the anomaly of jaywalking. In this setting, jaywalking occurs when a pedestrian is detected in an area that is not intended for pedestrian movement, such as a bike lane or a car lane.
+
+
+\subsubsection{Jaywalking}
+Jaywalking can be modeled by combining semantic area annotations with rules that define whether a given object class is normally admissible in a specific area of the scene. In the encoding shown in Listing \ref{lst:jaywalking}, pedestrians are allowed only in sidewalk areas. %\textcolor{red}{Q: Not so sure about this sentence, che intendi?} \textcolor{blue}{A: Intendo che possiamo definire le aree in cui la classe persona è considerata ammissibile e poi formulare la anomaly, tuttavia il termine "constraints" potrebbe confondere il lettore (potrebbe pensare a constraint in termini di answer set programming)}
+
+\newpage
+\begin{lstlisting}[language=Prolog, caption={ASP encoding of jaywalking detection}, label={lst:jaywalking}]
+% Semantic area definitions 
+area(area0, sidewalk).
+area(area1, bikelane).
+area(area2, carlane).
+area(area3, carlane).
+area(area4, bikelane).
+area(area5, sidewalk).
+
+allowed(person, sidewalk).
+    
+% Jaywalking: a pedestrian detected in a non-pedestrian area
+anomaly(ID, jaywalking, T) :-
+    object(ID, person, _, _, T),
+    in_area(AreaID, ID, T), area(AreaID, AreaType),
+    not allowed(person, AreaType).
+\end{lstlisting}
+
+
+This rule identifies as anomalous any pedestrian whose position falls within an area type that is not compatible with pedestrian movement. In the current scene configuration, sidewalks are the only areas in which the class \texttt{person} is allowed. Therefore, the presence of a pedestrian in either a bike lane or a car lane is classified as jaywalking. Some instances of detected jaywalking are illustrated in Figure \ref{fig:jaywalking-detection-examples}.
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/street_scene/jaywalking/jaywalking_1.jpg}
+        \caption{Example 1}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/street_scene/jaywalking/jaywalking_2.jpg}
+        \caption{Example 2}
+    \end{subfigure}
+    \caption{Examples of detected jaywalking.}
+    \label{fig:jaywalking-detection-examples}
+\end{figure}
+
+Similarly, the same approach can be extended to model other types of violations. For instance, illegal parking can be defined by specifying the set of areas in which vehicles are allowed and detecting cases where a vehicle appears in restricted areas, such as sidewalks. More generally, by defining allowed object–area associations and reusing them within the body of the rule, a wide range of context-dependent anomalies can be expressed in a uniform and declarative way.
+
+\subsubsection{Wrong-way driving}
+The encoding below detects vehicles moving in the wrong direction with respect to the lane they occupy, as shown in Listing~\ref{lst:wrong_way}. Each lane is first associated with its permitted direction of travel through the predicate \texttt{allowed\_direction/2}.
+The direction of a vehicle is estimated from the variation of its vertical image coordinate between consecutive frames. For example, if the $y$-value decreases, the vehicle is considered to move north. If it increases, it is considered to be moving south. Since the image coordinate system has the origin at the top-left corner, decreasing $y$ values correspond to upward motion in the image, while increasing values correspond to downward motion. Figure \ref{fig:wrong-way-detection-examples} presents some examples of detected wrong-way driving anomalies. In the considered scene, the left lane is associated with southbound traffic, while the right lane is associated with northbound traffic.
+
+\begin{lstlisting}[language=Prolog, caption={ASP encoding of wrong-way driving detection}, label={lst:wrong_way}]
+% Persistent facts are used to infer the vehicle direction across consecutive frames.
+#persist direction/3 2.
+#persist object/5 2.
+
+vehicle(car; truck; motorcycle; bus).
+
+allowed_direction(area2, south).
+allowed_direction(area3, north).
+
+
+% A vehicle is inside an area at time T
+vehicle_in_area(ID, AreaID, T) :-
+    object(ID, Class, _, _, T),
+    vehicle(Class),
+    in_area(AreaID, ID, T).
+
+% Vertical movement between consecutive frames
+delta_y(ID, DY, T) :-
+    object(ID, Class, _, Y1, T-1),
+    object(ID, Class, _, Y2, T),
+    vehicle(Class),
+    DY = Y2 - Y1.
+
+% Direction inferred from delta_y
+direction(ID, north, T) :-
+    delta_y(ID, DY, T),
+    DY < 0.
+
+direction(ID, south, T) :-
+    delta_y(ID, DY, T),
+    DY > 0.
+
+% Stable direction over two consecutive frames
+stable_direction(ID, Dir, T) :-
+    direction(ID, Dir, T-1),
+    direction(ID, Dir, T).
+
+% Wrong-way driving
+anomaly(ID, wrong_way, T) :-
+    vehicle_in_area(ID, AreaID, T),
+    stable_direction(ID, Dir, T),
+    allowed_direction(AreaID, AllowedDir),
+    Dir != AllowedDir.
+    
+\end{lstlisting}
+
+Since the pipeline is stateless by default, temporal reasoning requires selected predicates to remain available across multiple reasoning steps. For this reason, \texttt{object/5} and \texttt{direction/3} are declared using \texttt{\#persist}. In particular, \texttt{object/5} must remain available for two consecutive reasoning steps in order to compute the variation in the vertical coordinate, represented by \texttt{delta\_y/3}, while \texttt{direction/3} must also persist long enough to verify that the same movement direction is observed in consecutive frames. Without persistence, these predicates would be available only within a single reasoning step, making it impossible to estimate motion and check directional stability.
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/street_scene/wrong_way/a.jpg}
+        \caption{Vehicle entering the opposite lane to overtake}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/street_scene/wrong_way/b.jpg}
+        \caption{Vehicle entering the opposite lane to overtake}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/street_scene/wrong_way/c.jpg}
+        \caption{Vehicle reversing in the wrong direction}
+    \end{subfigure}
+    \caption{Examples of detected wrong-way driving.}
+    \label{fig:wrong-way-detection-examples}
+\end{figure}
+
+It is important to note that if a vehicle does not sufficiently overlap with the wrong-way lane, the anomaly may not be detected, since the system checks whether an object belongs to an area using only its centroid.
+
+\subsubsection{Modeling complex rules}
+Anomalies such as prohibited U-turns cannot always be captured through a precise symbolic encoding alone. In such cases, symbolic reasoning can be used as a first step to derive a subset of events that may correspond to the target anomaly, based only on the available input predicates. This subset can then be passed to the VLM module, which carries out a higher-level semantic interpretation of the scene to determine whether the candidate events actually correspond to the anomaly of interest.
+
+A possible symbolic encoding for selecting candidate U-turn events is reported in Listing~\ref{lst:candidate_u_turn_encoding}. The intuition behind this formulation is that a vehicle performing a U-turn will, at some point, cross from one lane into the other. For this reason, any vehicle that is initially observed in one lane and subsequently in the other is treated as a candidate anomalous event. The use of a narrow persistence window for \texttt{vehicle\_in\_lane/3} further restricts the candidates by retaining only short-term lane transitions, thereby reducing false positives due to vehicles that legally reappear in a different lane after leaving the scene. In addition, the predicate \texttt{lane\_change/3} is also persisted in order to accumulate a larger set of relevant frames to be sent to the VLM.
+
+\begin{lstlisting}[language=Prolog, caption={ASP encoding for candidate U-turn movements}, label={lst:candidate_u_turn_encoding}]
+#persist vehicle_in_lane/3 5.
+#persist lane_change/3 10.
+
+vehicle(car; truck; motorcycle; bus).
+
+% Associate each detected vehicle with the car lane area it occupies at frame T.
+vehicle_in_lane(ID, LaneID, T) :-
+    object(ID, Class, _, _, T),
+    vehicle(Class),
+    in_area(LaneID, ID, T),
+    area(LaneID, carlane).
+
+% Detect a lane transition by comparing the current lane assignment
+% with the most recent previous one for the same vehicle.
+lane_change(ID, T1, T2) :-
+    vehicle_in_lane(ID, L2, T2),
+    T1 = #max {TP : vehicle_in_lane(ID, _, TP), TP < T2},
+    vehicle_in_lane(ID, L1, T1),
+    L1 != L2.
+
+candidate_description(
+    u_turn, "A vehicle may be performing a U-turn."
+).
+
+% Start and End expand the event window so that the VLM can inspect
+% frames before and after the detected lane transition.
+candidate_anomaly(ID, u_turn, Start, End) :-
+    current_frame(T),
+    T2 = T - 10,
+    lane_change(ID, T1, T2),
+    Start = T1 - 10,
+    End = T + 10.
+\end{lstlisting}
+
+It is important to note that this encoding provides a coarse-grained approximation by capturing lane transitions between consecutive observations. The extracted events may include both normal and anomalous situations. The goal of this encoding is to isolate a subset of relevant events that may contain the anomaly of interest, while the final classification is delegated to the Vision-Language Model.
+
+An example of a candidate anomaly detected by the reasoner is shown in Figure \ref{fig:u_turn_vlm_frames}, which presents a sample of the frames extracted for the event and forwarded to the VLM. The corresponding output produced by the VLM is reported in Table \ref{tab:vlm_u_turn_anomaly}.
+
+\begin{table}[h]
+\centering
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{|c|m{9cm}|c|}
+\hline
+\textbf{Frame Numbers} & \textbf{Description} & \textbf{Verdict} \\ \hline
+436--468 &
+The white car performs a sharp left turn across the double yellow lines, changing its direction of travel 180 degrees to face the opposite way on the same road, which is a U-turn. &
+Anomaly \\ \hline
+\end{tabular}
+\caption{VLM evaluation of the candidate U-turn anomaly.}
+\label{tab:vlm_u_turn_anomaly}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/street_scene/u-turn/1.jpg}
+        \caption{}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/street_scene/u-turn/2.jpg}
+        \caption{}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/street_scene/u-turn/3.jpg}
+        \caption{}
+    \end{subfigure}
+    \caption{Sample of the frames provided to the VLM and later classified as anomalous.}
+    \label{fig:u_turn_vlm_frames}
+\end{figure}
+
+
+\newpage
+\section{Home video surveillance}
+Home Video Surveillance is a synthetic video collection created specifically for this thesis. Using Veo, we generated a small set of videos to investigate the feasibility of the proposed approach in the context of home video security. In particular, we considered scenarios involving a suspicious person entering the house.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\linewidth]{images/home video surveillance/example.png}
+    \caption{Example frame from the Home Video Surveillance collection.}
+    \label{fig:home_video_example}
+\end{figure}
+
+\subsection{Definition of semantic areas}
+From the scene, we defined only one semantically meaningful area for the current encoding, namely the doorway. This area is represented in the encoding by the fact \texttt{area(area0, doorway)} and is illustrated in Figure \ref{fig:home_video_semantic_area}. However, defining additional areas such as the walkway and the driveway would make it possible to model other types of events, for example a person removing an object from the property, such as stealing a package, or placing an object on the property, such as delivering a package. These anomalies are not considered in the following section, as generating suitable test videos for them would introduce additional computational complexity and cost. %\textcolor{red}{Più che dire unsustainable amount of time dici che sono computazionalmente complessi e costosi}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\linewidth]{semantic_area_home_video.png}
+    \caption{Semantic area defined for the home video surveillance scenario.}
+    \label{fig:home_video_semantic_area}
+\end{figure}
+
+\subsection{Encoding of anomalous events}
+
+\subsubsection{A person entering a doorway}
+In this setting, we assume that a person has entered the house when the person is no longer detected after being observed within the doorway area. However, simply detecting the disappearance of a person in the doorway area also captures a broader set of events, not only actual door-entry events. For example, the same pattern may occur when a person opens the door, appears in the doorway area without stepping out, and then moves back inside, as illustrated in Figure \ref{fig:doorway_false_positive_example}. In this case, the disappearance in the doorway area does not necessarily correspond to a suspicious entry event.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.8\linewidth]{images/home video surveillance/door_example/normal.png}
+    \caption{Example of a false positive for door-entry detection: a person appears in the doorway area and then moves back.}
+    \label{fig:doorway_false_positive_example}
+\end{figure}
+
+Moreover, entering the house is not inherently anomalous in itself, since its interpretation strongly depends on the surrounding context. Relevant contextual factors may include the time of day, the way the door is opened, the clothing of the person entering, and whether the person is carrying any suspicious object. For this reason, a symbolic approach alone is not sufficient to determine whether such an event should be considered anomalous. Instead, the reasoning module is used as a filtering mechanism to identify potentially relevant situations, while the final interpretation is delegated to the Vision-Language Model, which can exploit richer contextual and semantic cues, following the same approach adopted in the previous case study on U-turn anomalies.
+
+
+\begin{lstlisting}[language=Prolog, caption={ASP encoding for candidate door-entry events}, label={lst:entering_door_encoding}]
+#persist person_seen/2 5.
+#persist seen_person_in_door_area/2 5.
+
+% A person is considered observed in frame T.
+person_seen(ID, T) :-
+    current_frame(T),
+    object(ID, person, _, _, T).
+
+% The person is observed within an area labelled as door.
+seen_person_in_door_area(ID, T) :-
+    current_frame(T),
+    person_seen(ID, T),
+    in_area(AreaID, ID, T),
+    area(AreaID, doorway).
+
+% A stable disappearance occurs when a person was last seen three frames ago
+% and is absent in the following three consecutive frames, including the current one.
+stable_disappearance(ID, LastSeen) :-
+    current_frame(T),
+    LastSeen = T - 3,
+    person_seen(ID, LastSeen),
+    not person_seen(ID, T - 2),
+    not person_seen(ID, T - 1),
+    not person_seen(ID, T).
+
+candidate_description(person_door_entry, "If a person is detected opening the door or entering the house, evaluate whether the observed behavior is potentially suspicious.").
+
+% The VLM evaluates the thirty frames preceding the disappearance
+candidate_anomaly(ID, person_door_entry, LastSeen - 30, LastSeen) :-
+    stable_disappearance(ID, LastSeen),
+    seen_person_in_door_area(ID, LastSeen).
+\end{lstlisting}
+
+To evaluate the encoding and the VLM, we first analyze an anomalous scenario shown in Figure \ref{fig:anomaly-figure}. The event corresponds to a person entering the house under potentially suspicious conditions. The candidate anomaly is detected as the person disappears inside the doorway area.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.5\linewidth]{images/home video surveillance/door_example/anomaly.png}
+    \caption{Example of a potentially suspicious door-entry event.}
+    \label{fig:anomaly-figure}
+\end{figure}
+
+The output produced by the VLM is reported in Table \ref{tab:vlm_door_entry_anomaly}, while Figure \ref{fig:door_entry_vlm_frames} presents a sample of the frames provided as input to the model. The figure also highlights a limitation of the proposed encoding, which fails to capture the initial phase of the event, i.e., the moment when the door begins to open.  As a result, potentially relevant contextual information is lost, such as how the person approached the door and how the interaction with it began. These elements may provide useful cues for the Vision-Language Model when interpreting the scene and assessing whether the event is anomalous. This issue could have been addressed by extending the temporal range of the selected frames. However, we deliberately left it unresolved in order to illustrate how limited context can affect the VLM, as will be further shown in the following examples.
+
+
+\begin{table}[h]
+\centering
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{|c|m{9cm}|c|}
+\hline
+\textbf{Frame Numbers} & \textbf{Description} & \textbf{Verdict} \\ \hline
+129--159 &
+A person wearing a hoodie, obscuring their face, opened the door and entered the house at 23:45:18, which is potentially suspicious due to the late hour and lack of clear identification. &
+Anomaly \\ \hline
+\end{tabular}
+\caption{VLM evaluation of the candidate door-entry anomaly.}
+\label{tab:vlm_door_entry_anomaly}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/home video surveillance/door_example/vlm/1.png}
+        \caption{}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/home video surveillance/door_example/vlm/2.png}
+        \caption{}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/home video surveillance/door_example/vlm/3.png}
+        \caption{}
+    \end{subfigure}
+    \caption{Sample of the frames provided to the VLM and later classified as anomalous.}
+    \label{fig:door_entry_vlm_frames}
+\end{figure}
+
+To further evaluate the interaction between the symbolic encoding and the Vision-Language Model, we consider the false-positive scenario shown in Figure \ref{fig:doorway_false_positive_example}. Although the symbolic encoding identifies this event as a candidate anomaly, the observed behavior does not correspond to an actual suspicious door-entry event. 
+
+The output produced by the VLM is reported in Table \ref{tab:vlm_door_entry_normal}, while Figure \ref{fig:door_entry_vlm_frames_normal} presents a sample of the frames provided as input to the model. In this case, the VLM correctly rejects the candidate anomaly, showing how the semantic interpretation provided by the model can compensate for the limitations of the symbolic encoding.
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/home video surveillance/door_example/vlm/normal/obj_17/a.png}
+        \caption{}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/home video surveillance/door_example/vlm/normal/obj_17/b.png}
+        \caption{}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/home video surveillance/door_example/vlm/normal/obj_17/c.png}
+        \caption{}
+    \end{subfigure}
+    \caption{Sample of the frames provided to the VLM and later classified as normal.}
+    \label{fig:door_entry_vlm_frames_normal}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{|c|m{9cm}|c|}
+\hline
+\textbf{Frame Numbers} & \textbf{Description} & \textbf{Verdict} \\ \hline
+117--147 &
+A mail carrier is interacting with a resident at the open doorway for a mail exchange, which is a normal and expected behavior. Neither individual exhibits suspicious actions or attempts to force entry. &
+Normal \\ \hline
+
+55--85 &
+A mailman in uniform delivered mail to a resident who opened the door to receive it. This is a routine and non-suspicious interaction. &
+Normal \\ \hline
+\end{tabular}
+\caption{VLM evaluation of candidate door-entry events classified as normal.}
+\label{tab:vlm_door_entry_normal}
+\end{table}
+
+It is important to note that the second entry in the table corresponds to a candidate anomaly incorrectly triggered due to a temporary loss of tracking of the person inside the doorway area. In particular, the same individual was first assigned ID 9 and was later reassigned ID 17.
+
+We next consider another normal scenario, shown in Figure \ref{fig:door_entry_false_positive_vlm}, which is correctly flagged by the reasoning module as a candidate event requiring further inspection, but is ultimately misclassified as anomalous by the VLM. We believe that this misclassification is mainly due to the lack of contextual information discussed above, in particular the absence of the initial phase of the event. Since the selected frames do not capture how the person approached the door and how the interaction began, the VLM is forced to interpret the event from only a partial observation, which may have contributed to the false positive.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.5\linewidth]{images/home video surveillance/door_example/vlm/normal/other/normal_2.png}
+    \caption{Example of a normal door-entry event flagged as a candidate anomaly by the reasoning module.}
+    \label{fig:door_entry_false_positive_vlm}
+\end{figure}
+
+The output produced by the VLM is reported in Table \ref{tab:vlm_door_entry_false_positive_vlm}, while Figure \ref{fig:door_entry_vlm_frames_false_positive} presents a sample of the frames provided as input to the model.
+
+\begin{table}[H]
+\centering
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{|c|m{9cm}|c|}
+\hline
+\textbf{Frame Numbers} & \textbf{Description} & \textbf{Verdict} \\ \hline
+74--104 &
+A person is observed entering a residential property late at night (23:45). While the entry appears calm with no signs of forced entry, the identity of the person and their authorization to enter are unknown, making the behavior potentially suspicious from a security monitoring perspective. &
+Anomaly \\ \hline
+\end{tabular}
+\caption{VLM evaluation of a normal candidate door-entry event misclassified as anomalous.}
+\label{tab:vlm_door_entry_false_positive_vlm}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/home video surveillance/door_example/vlm/normal/other/12.jpg}
+        \caption{}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/home video surveillance/door_example/vlm/normal/other/13.jpg}
+        \caption{}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/home video surveillance/door_example/vlm/normal/other/14.jpg}
+        \caption{}
+    \end{subfigure}
+    \caption{Sample of the frames provided to the VLM for a normal candidate door-entry event later classified as anomalous.}
+    \label{fig:door_entry_vlm_frames_false_positive}
+\end{figure}
+
+\newpage
+\chapter{Results and Discussion}
+This chapter discusses the main considerations emerging from the analyzed case studies, including scenarios inspired by datasets such as Street Scene. In particular, it highlights some of the practical and methodological limitations of the proposed approach, focusing on perspective effects, object misclassifications, and the difficulty of modeling more complex real-world situations through explicit symbolic rules.
+
+\section{Perspective effects}
+
+Our approach is sensitive to perspective effects, since it does not explicitly model scene depth. The relationship between image coordinates and real-world positions is not always accurate: objects that are farther from the camera appear smaller, and objects at different distances may overlap in the image even if they are not close in the real scene. As a result, spatial reasoning based only on image coordinates may be unreliable.
+
+In particular, because of perspective distortion, an object may appear to be inside a semantic area even when it does not actually occupy that region in the real world. For example, a pedestrian on the sidewalk may appear to overlap with the road area, or a vehicle may appear to be inside another lane because of the camera viewpoint. This is an important limitation of our framework, since the symbolic layer relies on predicates derived from image coordinates. In particular, predicates such as \texttt{in\_area/3} may incorrectly assign an object to a semantic region, while other predicates based on overlap or relative position may also be affected by perspective ambiguities. For example, if we consider the wrong-way encoding, the truck shown in Figure \ref{fig:perspective_wrong_way} may be incorrectly classified as anomalous. Although it is actually traveling within its own lane, its large size and the camera perspective may cause the centroid of its bounding box to fall inside the opposite lane. As a consequence, the symbolic module may incorrectly associate the vehicle with the wrong lane and infer a wrong-way anomaly, even though no real violation is taking place. These errors may propagate to the reasoning stage and produce incorrect anomaly detections, as perspective-induced ambiguities may be interpreted by the symbolic module as anomalous situations.
+
+\begin{figure}
+    \centering
+    \includegraphics[width=0.5\linewidth]{images/misclassification/04694.jpg}
+    \caption{Perspective effect causing a false wrong-way anomaly due to an incorrect lane assignment.}
+    \label{fig:perspective_wrong_way}
+\end{figure}
+
+To make the approach more robust, this issue can be addressed in several ways. One possibility is to take perspective effects into account during the modeling phase, by designing the symbolic rules with these geometric ambiguities in mind. Another option is to introduce a normalization step. In this context, normalization means transforming the scene into a top-down view of the ground plane, so that spatial reasoning can be performed in a more geometrically consistent way. A further possibility is to delegate ambiguous cases to a Vision-Language Model, using it as a secondary analysis step when the symbolic module cannot reliably determine whether the observed situation is anomalous.
+
+\section{Misclassifications}
+In our experiments, we used the pretrained YOLO26x model provided by Ultralytics. The model was trained on the COCO dataset \cite{cocodataset}, which does not explicitly include some classes that are relevant to our target scenario, such as cyclists.
+%\textcolor{red}{Cosa sono i CCTV environments? Scrivi per esteso cos'è}
+In addition, COCO was not specifically designed for closed-circuit television (CCTV) environments, where frames are often blurry, low-resolution, or captured from difficult viewpoints. Figure \ref{fig:coco_examples} provides some representative examples of images from the dataset, highlighting the gap between its visual characteristics and those of typical surveillance footage. While COCO images are generally acquired in everyday contexts with relatively clear viewpoints and well-visible objects, CCTV frames often involve more challenging conditions, such as occlusions, motion blur, and non-standard perspectives. As a result, although the proposed approach is conceptually valid, its effectiveness strongly depends on the reliability and suitability of the perception module.
+
+\begin{figure}[H]
+    \centering
+
+    \begin{subfigure}[b]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/coco/a.jpg}
+        \caption{}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/coco/b.jpg}
+        \caption{}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/coco/c.jpg}
+        \caption{}
+    \end{subfigure}
+
+    \caption{Representative examples of images from the COCO dataset.}
+    \label{fig:coco_examples}
+\end{figure}
+
+To reduce the impact of highly uncertain detections, we considered only objects associated with a confidence score greater than 25\%. However, this threshold only partially mitigates the problem, since incorrect predictions may still be assigned relatively high confidence values. 
+
+Figure \ref{fig:misclassification_examples} shows some representative examples of misclassifications produced by the perception module. For instance, a street light may be classified as a car, a cyclist may be recognized as a motorcycle due to the absence of an explicit cyclist class in the COCO label set, and objects such as traffic cones or advertising boards may be incorrectly detected as persons. These examples further confirm that errors at the perception stage may propagate to the symbolic layer and potentially affect the final anomaly assessment.
+
+\begin{figure}[H]
+    \centering
+
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/misclassification/light as car.jpg}
+        \caption{Street light detected as a car}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/misclassification/biker as motorcycle.jpg}
+        \caption{Cyclist detected as a motorcycle}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{images/misclassification/cone and sign as person.jpg}
+        \caption{Cone and advertising board detected as persons}
+    \end{subfigure}
+
+    \caption{Representative examples of misclassifications produced by the perception module.}
+    \label{fig:misclassification_examples}
+\end{figure}
+
+Overall, these observations suggest that the framework is expected to perform better when combined with detectors fine-tuned on datasets that are more representative of the target surveillance domain.
+
+\section{Modeling complex scenarios}
+%\textcolor{red}{Non iniziare con For example}
+In the context of the Street Scene dataset, a parking maneuver could be incorrectly interpreted as anomalous if it temporarily crosses a bike lane in order to reach a parking area. This highlights an important limitation of purely rule-based interpretations of scene semantics: not every apparent violation of spatial constraints necessarily corresponds to a truly anomalous event. Therefore, anomaly encodings must be designed carefully to avoid generating false-positive detections.
+
+Furthermore, neural network-based approaches are generally more effective in uncontrolled or highly variable environments, where an anomaly can be understood as a deviation from learned visual or temporal patterns. By contrast, an ASP-based approach requires the explicit modeling of the anomalous situations to be detected. For this reason, it is more suitable in controlled environments, where the range of possible anomalies is limited and can be reasonably enumerated and formalized.
+
+%\section{Naive encoding}
+%For example, if we consider the knife scenario shown in Figure~\ref{fig:knife_example} from Chapter 2, the VLM might be invoked redundantly. Indeed, if ten people are detected in the scene, the rule could trigger ten separate calls to the Vision-Language Model, even though they all refer to the same semantic situation. This aspect must therefore be taken into account when designing candidate anomaly rules. In the knife example, this issue could be mitigated by exploiting the \texttt{current\_frame(T)} special predicate to aggregate the detections and generate a single candidate anomaly for the whole scene. (!!!) Ricordare di introdurre il predicato current frame (!!!) Spiegare meglio come scrivere meglio la regola
+%\section{YOLO tracking inconsistency}
+
+
+\section{Conclusion}
+In this thesis, we addressed the problem of anomaly detection in video surveillance scenarios, with a particular focus on some limitations of purely data-driven approaches. While modern deep learning models such as YOLO provide accurate and efficient object detection, they do not explicitly encode reasoning over contextual constraints and may offer limited interpretability when complex events must be assessed. Moreover, approaches based solely on Vision-Language Models may be less suitable for long-term deployment, particularly in continuous surveillance settings, where computational efficiency and scalability become critical.
+
+To address these limitations, we proposed a framework that combines neural perception with symbolic reasoning. In the proposed pipeline, object detections produced by YOLO are transformed into symbolic facts and processed through Answer Set Programming (ASP) rules to identify both directly formalizable anomalies and candidate anomalous events requiring further analysis. This approach makes it possible to define anomalies explicitly in terms of contextual and spatial constraints, enabling a more transparent and controllable reasoning process. In addition, a Vision-Language Model (VLM) is employed as a complementary component to support the analysis of ambiguous cases that cannot be fully resolved through symbolic reasoning alone. To the best of our knowledge, the specific integration of YOLO-based perception, ASP-based symbolic reasoning, and VLM support for ambiguity resolution considered in this work has not been explicitly addressed in previous studies.
+
+The case studies discussed in this work suggest that the proposed approach can be useful in controlled environments, where anomalies can be reasonably formalized through domain knowledge. The use of semantic areas and class--area compatibility constraints makes it possible to represent context-dependent violations such as jaywalking, illegal vehicle maneuvers, and suspicious behaviors in residential settings. Moreover, the symbolic layer can contribute to the interpretability of the system by making explicit the conditions under which an event is flagged as anomalous.
+
+At the same time, the experimental analysis also highlights several limitations. The approach depends on the quality of object detection and tracking, and it is sensitive to issues such as perspective distortions and incomplete temporal context. In particular, the absence of relevant frames may lead to ambiguous interpretations, affecting both the symbolic reasoning process and the VLM evaluation. Furthermore, the need to explicitly model anomalous situations may make the approach less suitable for highly dynamic or open environments, where anomalies are difficult to enumerate in advance.
+
+From a broader perspective, the proposed framework exhibits some characteristics of stream reasoning. Rather than reasoning on a single static input, the system processes a temporally ordered sequence of detections extracted from video frames. These detections are translated into symbolic facts and evaluated over time, so that anomaly recognition depends on the evolution of the scene and not only on isolated observations. In this sense, the approach can be interpreted as a form of symbolic reasoning over a stream of visual events.
+
+It is important to note that all experiments presented in this work were conducted on short, offline video sequences. While this setting allows for a controlled evaluation of the proposed framework, it does not fully reflect the challenges of real-world deployment. In particular, more complex environments and longer video streams may introduce additional issues related to scalability, temporal consistency, and robustness.
+
+For this reason, a possible direction for future work is to extend the framework toward more realistic scenarios, including continuous video streams and real-time processing. In this context, exploring the integration of stream reasoning techniques could support incremental updates of symbolic conclusions as new detections become available, with the goal of improving scalability and facilitating real-time deployment.
+
+Despite these limitations, the proposed framework offers some potential advantages in terms of modularity and flexibility. In contrast to purely neural approaches, anomaly definitions can be modified or extended at the symbolic level without retraining the underlying detection model, which may make the system easier to adapt to different application domains. Moreover, the use of logical rules makes part of the decision process explicitly explainable, since the conditions that trigger an anomaly can be traced back to clearly defined symbolic rules. This can make the behavior of the system more transparent and easier to understand, even for non-expert users.
+
+This work suggests that combining neural perception with symbolic reasoning is a promising direction for building more interpretable, explainable, and adaptable anomaly detection systems, particularly in scenarios where domain knowledge can be explicitly formalized.
+
+% Fixed \textcolor{red}{Perchè non dici mai che l'uso di approcci neurosimbolici è utile anche perchè permette di rendere spiegabile una parte della pipeline? L'uso di regole logiche permette di derivare (come hai detto) quali sono le regole che fanno scattare l'anomalia e quindi anche un utente non esperto può capire i risultati}
+
+\bibliographystyle{unsrt}
+\bibliography{references}
+\end{document}

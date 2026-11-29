@@ -1,0 +1,6 @@
+{
+  "firearms_only": true,
+  "firearm_min_confidence_percent": 10,
+  "firearms": ["gun", "firearm"],
+  "specific_firearms": ["pistol", "handgun", "revolver", "shotgun", "rifle"]
+}

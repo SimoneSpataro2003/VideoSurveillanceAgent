@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_YOLO_MODEL = "./models/yolov8s-worldv2.pt"
 DEFAULT_VLM_MAX_FRAMES = 32
+BURGLARY_SCENARIO_DIR = Path(__file__).resolve().parents[2] / "docs" / "examples" / "burglary"
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,7 @@ class RuntimePaths:
     video_path: Path
     areas_path: Path | None
     rules_path: Path
+    perception_config_path: Path
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -52,6 +54,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to the rules LP file. Overrides scenario rules.lp.",
     )
     parser.add_argument(
+        "--perception-config",
+        help="Path to perception JSON configuration. Overrides perception.json next to the rules.",
+    )
+    parser.add_argument(
         "--yolo-model",
         default=DEFAULT_YOLO_MODEL,
         help="Path to the YOLO weights file.",
@@ -65,7 +71,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--frame-skip",
         type=_positive_int,
         default=1,
-        help="Run YOLO inference once every N frames, reusing the latest facts in between.",
+        help="Must be 1: every frame is analyzed.",
+    )
+    parser.add_argument(
+        "--yolo-only", "--experimental",
+        action="store_true",
+        help="Compatibility aliases; the current pipeline is now the default.",
     )
     parser.add_argument(
         "--output-dir",
@@ -163,21 +174,28 @@ def resolve_runtime_paths(args: argparse.Namespace) -> RuntimePaths:
         scenario_dir=scenario_dir,
         expected_name="rules.lp",
     )
+    rules_path = _require_file(rules_path, label="Rules file")
+    perception_config_path = _require_file(
+        Path(args.perception_config) if args.perception_config
+        else rules_path.parent / "perception.json",
+        label="Perception configuration",
+    )
     return RuntimePaths(
         video_path=_require_file(video_path, label="Video file"),
         areas_path=areas_path,
-        rules_path=_require_file(rules_path, label="Rules file"),
+        rules_path=rules_path,
+        perception_config_path=perception_config_path,
     )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     cli_args = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(cli_args)
-    quick_start = not cli_args
+    quick_start = not cli_args or cli_args in (["--yolo-only"], ["--experimental"])
     from ..logging.events import EventLogger
     from ..reasoning.config import DpSrConfig
     from ..reasoning.reasoner import DpSrReasoner
-    from ..vision.perception import Perception
+    from ..vision.experimental import ExperimentalPerception, load_experimental_areas
     from ..vision.vocabulary import ScenarioVocabulary
     from ..vlm import (
         VLMConfig,
@@ -191,6 +209,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     reasoner = None
     perception = None
     visual_language_model = None
+    reasoner_thread = None
     try:
         if quick_start:
             selected_video = _configure_quick_start(args)
@@ -211,6 +230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"video={runtime_paths.video_path} "
                 f"areas={areas_text} "
                 f"rules={runtime_paths.rules_path} "
+                f"perception_config={runtime_paths.perception_config_path} "
                 f"output_dir={output_dir} "
                 f"vlm_input_mode={args.vlm_input_mode} "
                 f"vlm_max_frames={args.vlm_max_frames} "
@@ -220,13 +240,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             ),
         )
 
+        vocabulary = ScenarioVocabulary.from_config_file(runtime_paths.perception_config_path)
+
+        if args.frame_skip != 1:
+            raise ValueError("This pipeline requires --frame-skip 1")
+
         if runtime_paths.areas_path is None:
             areas = []
         else:
-            areas = Perception.load_areas_from_json(str(runtime_paths.areas_path))
+            areas = load_experimental_areas(runtime_paths.areas_path)
             if areas:
                 message = _format_loaded_areas(areas)
-                if ScenarioVocabulary.from_rules_file(runtime_paths.rules_path).doors:
+                if vocabulary.doors:
                     message += " (used only if YOLO does not detect the door)"
                 event_logger.info(message, console=True)
 
@@ -238,6 +263,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 dpsr_debug=args.dpsr_debug,
             ),
             logger=event_logger,
+            require_frame_results=True,
         )
 
         reasoner_exception: list[Exception] = []
@@ -254,11 +280,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         reasoner_thread.start()
 
         yolo_device = args.yolo_device or _default_yolo_device()
+        if yolo_device.strip().lower() == "auto":
+            yolo_device = _default_yolo_device()
 
-        vocabulary = ScenarioVocabulary.from_rules_file(runtime_paths.rules_path)
+        burglary_dir = BURGLARY_SCENARIO_DIR.resolve()
+        is_burglary = (
+            runtime_paths.rules_path.resolve().parent == burglary_dir
+            and (args.scenario is None or Path(args.scenario).resolve() == burglary_dir)
+        )
         gemini_api_key = (
             _resolve_vlm_api_key(args.vlm_api_key)
-            if vocabulary.doors
+            if is_burglary and vocabulary.doors and not areas
             else None
         )
         door_locator_factory = None
@@ -271,16 +303,36 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         gemini_api_key = None
 
-        perception = Perception(
-            video_path=str(runtime_paths.video_path),
+        examples_dir = BURGLARY_SCENARIO_DIR.resolve().parent
+        known_rules = {
+            examples_dir / scenario / "rules.lp"
+            for scenario in ("burglary", "robbery", "guns", "jaywalking", "u_turn", "wrong_way")
+        }
+        selected_rules = runtime_paths.rules_path.resolve()
+        if selected_rules not in known_rules:
+            event_logger.warning(
+                "Custom rules must handle untracked_frame and the bounding-box, "
+                "area-edge, and pose facts; temporal identity is unavailable.",
+                console=True,
+            )
+        if selected_rules in {
+            examples_dir / "u_turn" / "rules.lp",
+            examples_dir / "wrong_way" / "rules.lp",
+        }:
+            event_logger.warning(
+                "This scenario requires tracked identities across frames; its motion anomalies "
+                "cannot be detected reliably without vehicle tracking.",
+                console=True,
+            )
+        perception = ExperimentalPerception(
+            video_path=runtime_paths.video_path,
+            output_path=output_dir / "video" / f"{video_name}_yolo.mp4",
             model_path=args.yolo_model,
-            yolo_device=yolo_device,
+            device=yolo_device,
             areas=areas,
             logger=event_logger,
             door_locator_factory=door_locator_factory,
             vocabulary=vocabulary,
-            frame_skip=args.frame_skip,
-            debug_video_path=output_dir / "video" / f"{video_name}.mp4",
         )
 
         visual_language_model = VisualReasoner(
@@ -305,7 +357,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             reasoner=reasoner,
             visual_language_model=visual_language_model,
             logger=event_logger,
+            output_dir=output_dir,
+            video_name=video_name,
             log_facts=True,
+            explain_event=perception.explain_event,
         )
         agent.run()
         return 0
@@ -323,6 +378,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"[error] {exc}", file=sys.stderr)
         return 1
     finally:
+        if reasoner_thread is not None and reasoner_thread.is_alive():
+            reasoner_thread.join()
         if visual_language_model is not None:
             visual_language_model.close()
         if perception is not None:
@@ -394,7 +451,7 @@ def _require_file(path: Path, *, label: str) -> Path:
 
 
 def _discover_scenario_video(scenario_dir: Path) -> Path:
-    scenario_metadata = {"areas.json", "rules.lp"}
+    scenario_metadata = {"areas.json", "rules.lp", "perception.json"}
     candidates = sorted(
         path
         for path in scenario_dir.iterdir()

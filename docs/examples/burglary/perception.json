@@ -1,0 +1,9 @@
+{
+  "doors": ["door"],
+  "face_coverings": ["mask"],
+  "suspicious_tools": ["wrench", "hammer", "bolt_cutter"],
+  "firearm_min_confidence_percent": 15,
+  "suspicious_postures": ["leaning_forward", "lying", "crouched"],
+  "prolonged_posture_frames": 300,
+  "posture_gap_frames": 30
+}

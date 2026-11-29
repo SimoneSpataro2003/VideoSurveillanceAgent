@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from shapely.geometry import Point, Polygon
@@ -27,13 +28,17 @@ class CandidateAnomaly:
     end_frame_id: int
     description: str
     type: str
+    reasons: tuple[str, ...] = ()
 
     @classmethod
-    def from_string(cls, string: str) -> CandidateAnomaly:
+    def from_string(
+        cls, string: str, descriptions: Mapping[str, str] | None = None
+    ) -> CandidateAnomaly:
         """
         Build a CandidateAnomaly from a fact string.
 
         Supported formats:
+        - candidate_anomaly(id,type,start,end) with a candidate_description fact
         - candidate_anomaly(id,type,description,instant)
         - candidate_anomaly(id,type,description,start,end)
         """
@@ -45,8 +50,15 @@ class CandidateAnomaly:
 
         match len(args):
             case 4:
-                candidate_id, candidate_type, description, instant = args
-                start_frame_id, end_frame_id = _frame_range(instant)
+                candidate_id, candidate_type, third, fourth = args
+                if third.lstrip("-").isdigit():
+                    if descriptions is None or candidate_type not in descriptions:
+                        raise ValueError(f"Missing candidate_description for {candidate_type}")
+                    description = descriptions[candidate_type]
+                    start_frame_id, end_frame_id = _frame_range(third, fourth)
+                else:
+                    description = third
+                    start_frame_id, end_frame_id = _frame_range(fourth)
 
             case 5:
                 candidate_id, candidate_type, description, start, end = args
@@ -54,7 +66,8 @@ class CandidateAnomaly:
 
             case _:
                 raise ValueError(
-                    "Expected candidate_anomaly(id,type,description,instant) or "
+                    "Expected candidate_anomaly(id,type,start,end), "
+                    "candidate_anomaly(id,type,description,instant) or "
                     "candidate_anomaly(id,type,description,start,end), "
                     f"got: {fact_string}"
                 )
@@ -89,6 +102,7 @@ class Anomaly:
     start_frame_id: int
     end_frame_id: int
     type: str
+    reasons: tuple[str, ...] = ()
 
     @classmethod
     def from_string(cls, string: str) -> Anomaly:
@@ -164,6 +178,28 @@ class PerceptionFrame:
 
 
 @dataclass(frozen=True, slots=True)
+class TrackAssignment:
+    detection_id: str
+    track_id: str
+    frame_id: int
+
+    @classmethod
+    def from_string(cls, string: str) -> TrackAssignment:
+        fact = string.strip()
+        if not fact.startswith("track_assignment("):
+            raise ValueError(f"Expected track_assignment fact, got: {fact}")
+        args = _fact_args(fact)
+        if len(args) != 3 or not args[0] or not args[1]:
+            raise ValueError(
+                f"Expected track_assignment(detection_id,track_id,frame_id), got: {fact}"
+            )
+        frame_id = int(args[2])
+        if frame_id < 0:
+            raise ValueError(f"Tracking frame ID cannot be negative, got: {fact}")
+        return cls(args[0], args[1], frame_id)
+
+
+@dataclass(frozen=True, slots=True)
 class ReasoningResult:
     """
     Output produced by the symbolic reasoning stage.
@@ -171,10 +207,14 @@ class ReasoningResult:
     Attributes:
         anomalies: Confirmed anomalies inferred by the reasoner.
         candidate_anomalies: Potential anomalies that need VLM validation.
+        track_assignments: Detector-to-track mappings for individual frames.
+        frame_id: Source-frame timestamp supplied by DP-SR, when available.
     """
 
     anomalies: tuple[Anomaly, ...]
     candidate_anomalies: tuple[CandidateAnomaly, ...]
+    track_assignments: tuple[TrackAssignment, ...] = ()
+    frame_id: int | None = None
 
     def __post_init__(self) -> None:
         """
@@ -186,6 +226,7 @@ class ReasoningResult:
             "candidate_anomalies",
             tuple(self.candidate_anomalies),
         )
+        object.__setattr__(self, "track_assignments", tuple(self.track_assignments))
 
 
 @dataclass(frozen=True, slots=True)

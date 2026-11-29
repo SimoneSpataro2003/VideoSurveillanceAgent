@@ -14,7 +14,12 @@ from shapely.geometry import Polygon, box
 from ultralytics import YOLO, YOLOWorld
 
 from ..common.text import sanitize_atom
+from ..logging.events import format_detection_summary
 from ..model.types import Area, PerceptionFrame
+from .door import locate_door
+from .geometry import box_overlaps_area, boxes_intersect
+from .pose import PoseAnalyzer
+from .video import save_source_frame
 from .vocabulary import ScenarioVocabulary
 
 if TYPE_CHECKING:
@@ -109,7 +114,7 @@ class Perception:
         else:
             self._model = YOLOWorld("yolov8s-worldv2.pt")
 
-        # I prompt provengono esclusivamente dal rules.lp dello scenario
+        # I prompt provengono dalla configurazione dello scenario
         prompts = (
             self._vocabulary.prompts
             if self._vocabulary.firearms_only
@@ -399,8 +404,9 @@ class Perception:
         ):
             if not self._door_fallback_configured:
                 details = (
-                    "Gemini fallback is unavailable. Set GEMINI_API_KEY or "
-                    "GOOGLE_API_KEY, or provide an areas.json file."
+                    "Gemini fallback is unavailable for this scenario or no API key "
+                    "is configured. Gemini is only available for Burglary; set "
+                    "GEMINI_API_KEY or GOOGLE_API_KEY there, or provide an areas.json file."
                 )
             else:
                 details = (
@@ -435,6 +441,14 @@ class Perception:
                 self._logged_dynamic_area_mode = True
 
         facts = [f"area({area.area_id},{area.area_type})" for area in active_areas]
+        for class_name in sorted(self._vocabulary.suspicious_tools):
+            facts.append(f"suspicious_tool_class({class_name})")
+        for class_name in sorted(self._vocabulary.face_coverings):
+            facts.append(f"face_covering_class({class_name})")
+        for class_name in sorted(self._vocabulary.suspicious_postures):
+            facts.append(f"suspicious_posture_class({class_name})")
+        facts.append(f"prolonged_posture_frames({self._vocabulary.prolonged_posture_frames})")
+        facts.append(f"posture_gap_frames({self._vocabulary.posture_gap_frames})")
         for area in active_areas:
             if area.area_type == "entrance_zone":
                 x1, y1, x2, y2 = area.polygon.bounds
@@ -446,10 +460,10 @@ class Perception:
         # Cache locale per YOLO-Pose (eseguito solo se necessario per questo frame)
         pose_results = None
         person_boxes: list[tuple[int, list[float]]] = []
-        threat_boxes: list[tuple[int, str, list[float]]] = []
+        tool_boxes: list[tuple[int, list[float]]] = []
         face_covering_detections: list[tuple[str, list[float], float]] = []
 
-        # 3. Elaborazione persone ed oggetti di minaccia
+        # 3. Elaborazione persone e oggetti
         if boxes is not None and len(boxes) > 0:
             for local_index, (xyxy, cls_id) in enumerate(zip(xyxy_list, cls_list), start=1):
                 class_name = sanitize_atom(self._resolve_class_name(int(cls_id)))
@@ -491,6 +505,7 @@ class Perception:
                             facts.append(f"in_area({area.area_id},{object_id})")
                             if area.area_type == "entrance_zone":
                                 is_in_door_roi = True
+                                facts.append(f"person_at_door({object_id})")
 
                     # YOLO-Pose una sola volta per frame e solo per chi tocca la porta
                     box_area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
@@ -513,8 +528,19 @@ class Perception:
                         )
                         if keypoints is not None:
                             kp_xy, kp_conf = keypoints
-                            posture = Perception.estimate_posture(kp_xy, kp_conf)
+                            posture = PoseAnalyzer.estimate_posture(kp_xy, kp_conf)
                             facts.append(f"has_posture({object_id},{posture})")
+                            for area in active_areas:
+                                if area.area_type == "entrance_zone":
+                                    if PoseAnalyzer.has_extended_ankle_in_area(
+                                        kp_xy,
+                                        kp_conf,
+                                        [area.polygon.bounds[0], area.polygon.bounds[1],
+                                         area.polygon.bounds[2], area.polygon.bounds[3]],
+                                    ):
+                                        facts.append(f"kicking_at_door({object_id})")
+                        else:
+                            facts.append(f"has_posture({object_id},unknown)")
 
                 elif class_name in self._vocabulary.face_coverings:
                     face_covering_detections.append(
@@ -522,17 +548,20 @@ class Perception:
                     )
                 else:
                     detected_by_class[class_name].append(object_id)
-                    facts.append(f"threat_object({object_id})")
+                    if class_name in self._vocabulary.suspicious_tools:
+                        facts.append(f"threat_object({object_id})")
+                        tool_boxes.append((object_id, [x1, y1, x2, y2]))
                     facts.append(f"object({object_id},{class_name},{centroid_x},{centroid_y})")
                     if class_name in self._vocabulary.suspicious_tools:
-                        threat_boxes.append(
-                            (object_id, class_name, [x1, y1, x2, y2])
+                        facts.append(
+                            f"object_bbox({object_id},{round(x1 * 1000)},{round(y1 * 1000)},"
+                            f"{round(x2 * 1000)},{round(y2 * 1000)})"
                         )
-                        facts.extend(
-                            f"in_area({area.area_id},{object_id})"
-                            for area in active_areas
-                            if self._overlaps_area(area, [x1, y1, x2, y2])
-                        )
+                    facts.extend(
+                        f"in_area({area.area_id},{object_id})"
+                        for area in active_areas
+                        if self._overlaps_area(area, [x1, y1, x2, y2])
+                    )
 
         face_coverings_by_person: dict[int, tuple[str, float]] = {}
 
@@ -634,6 +663,8 @@ class Perception:
                     for area in active_areas:
                         if self._overlaps_area(area, source_box):
                             facts.append(f"in_area({area.area_id},{person_id})")
+                            if area.area_type == "entrance_zone":
+                                facts.append(f"person_at_door({person_id})")
                 record_face_covering(
                     person_id,
                     person_face_covering_class,
@@ -659,8 +690,11 @@ class Perception:
                     f"object({supplemental_id},{class_name},{centroid_x},{centroid_y})"
                 )
                 if class_name in self._vocabulary.suspicious_tools:
-                    threat_boxes.append(
-                        (supplemental_id, class_name, source_box)
+                    x1, y1, x2, y2 = source_box
+                    tool_boxes.append((supplemental_id, [x1, y1, x2, y2]))
+                    facts.append(
+                        f"object_bbox({supplemental_id},{round(x1 * 1000)},{round(y1 * 1000)},"
+                        f"{round(x2 * 1000)},{round(y2 * 1000)})"
                     )
                     facts.extend(
                         f"in_area({area.area_id},{supplemental_id})"
@@ -672,17 +706,32 @@ class Perception:
             facts.append(
                 f"wearing_face_covering({person_id},{class_name})"
             )
+            person_box = next(
+                (box_xyxy for tracked_id, box_xyxy in person_boxes if tracked_id == person_id),
+                None,
+            )
+            if person_box is not None:
+                for area in active_areas:
+                    if area.area_type == "entrance_zone" and box_overlaps_area(area.polygon, person_box):
+                        facts.append(f"covered_face_at_door({person_id})")
 
-        person_tool_overlaps = {
-            (person_id, tool_id)
-            for person_id, person_box in person_boxes
-            for tool_id, _, tool_box in threat_boxes
-            if self._box_iou(person_box, tool_box) > 0
-        }
-        facts.extend(
-            f"person_tool_overlap({person_id},{tool_id})"
-            for person_id, tool_id in sorted(person_tool_overlaps)
-        )
+        for person_id, person_box in person_boxes:
+            for area in active_areas:
+                if area.area_type == "entrance_zone" and box_overlaps_area(area.polygon, person_box):
+                    facts.append(f"person_at_door({person_id})")
+
+        for person_id, person_box in person_boxes:
+            for tool_id, tool_box in tool_boxes:
+                if boxes_intersect(person_box, tool_box):
+                    facts.append(f"person_tool_overlap({person_id},{tool_id})")
+                    for area in active_areas:
+                        if (
+                            area.area_type == "entrance_zone"
+                            and box_overlaps_area(area.polygon, person_box)
+                            and box_overlaps_area(area.polygon, tool_box)
+                        ):
+                            facts.append(f"tool_at_entrance({tool_id},{area.area_id})")
+                            facts.append(f"person_with_tool_at_door({person_id})")
 
         self._log_detected_objects(frame_id, detected_by_class)
         self._last_active_areas = active_areas
@@ -853,42 +902,15 @@ class Perception:
         """Create a one-shot locator only after YOLO finds no door."""
         if self._door_locator_factory is None:
             return None
-        if self._logger is not None:
-            self._logger.info(
-                "YOLO did not detect a door; requesting one Gemini fallback analysis of the whole video.",
-                console=True,
-            )
-
-        locator = self._door_locator_factory()
+        factory = self._door_locator_factory
         self._door_locator_factory = None
-        try:
-            location = locator.locate_door(self._video_path)
-        finally:
-            close_method = getattr(locator, "close", None)
-            if callable(close_method):
-                close_method()
-
-        if location is None:
-            return None
-
-        xmin, ymin, xmax, ymax, confidence = location
-        if confidence < self._VLM_DOOR_MIN_CONFIDENCE:
-            if self._logger is not None:
-                self._logger.warning(
-                    (
-                        "Gemini door detection rejected: "
-                        f"confidence={confidence:.2f} is below "
-                        f"{self._VLM_DOOR_MIN_CONFIDENCE:.2f}."
-                    ),
-                    console=True,
-                )
-            return None
-
-        height, width = frame.shape[:2]
-        polygon = box(xmin * width, ymin * height, xmax * width, ymax * height)
-        if polygon.is_empty or polygon.area <= 0:
-            raise RuntimeError("Gemini returned an invalid door bounding box")
-        return polygon
+        return locate_door(
+            video_path=self._video_path,
+            frame=frame,
+            factory=factory,
+            logger=self._logger,
+            min_confidence=self._VLM_DOOR_MIN_CONFIDENCE,
+        )
 
     def _person_color(
         self,
@@ -1506,6 +1528,10 @@ class Perception:
                 previous[entity_id] = (frame_id, xyxy)
         return estimated
 
+    def save_frame(self, *, frame_id: int, output_path: str) -> None:
+        """Save the unmodified source frame, including when reasoning is delayed."""
+        save_source_frame(video_path=self._video_path, frame_id=frame_id, output_path=output_path)
+
     def write_debug_video(
         self,
         confirmed_frames: dict[str, set[int]],
@@ -1601,16 +1627,7 @@ class Perception:
         frame_id: int,
         detected_by_class: dict[str, list[int]],
     ) -> None:
-        total_objects = sum(len(object_ids) for object_ids in detected_by_class.values())
-
-        if total_objects > 0:
-            type_summaries = []
-            for class_name, object_ids in sorted(detected_by_class.items()):
-                formatted_ids = ", ".join(str(object_id) for object_id in object_ids)
-                type_summaries.append(f"{class_name} ({len(object_ids)}; ids: {formatted_ids})")
-            msg = f"frame: {frame_id} | Found {total_objects} objects, types: {', '.join(type_summaries)}."
-        else:
-            msg = f"frame: {frame_id} | Found {total_objects} objects."
+        msg = format_detection_summary(frame_id, detected_by_class)
 
         if self._logger is not None:
             self._logger.perception(msg, console=False, persist=True)
@@ -1633,39 +1650,25 @@ class Perception:
 
     @staticmethod
     def _overlaps_area(area: Area, xyxy: list[float]) -> bool:
-        return area.polygon.intersection(box(*xyxy)).area > 0
+        return box_overlaps_area(area.polygon, xyxy)
 
     @staticmethod
     def _match_keypoints(
         pose_results: object,
         person_xyxy: list[float],
     ) -> tuple[np.ndarray, np.ndarray] | None:
-        """Return the pose whose torso centre is inside the person box and nearest to its centre."""
         keypoints = getattr(pose_results, "keypoints", None)
         if keypoints is None or len(keypoints) == 0:
             return None
-        x1, y1, x2, y2 = person_xyxy
-        center_x, center_y = (x1 + x2) / 2.0, (y1 + y2) / 2.0
-        best: tuple[float, np.ndarray, np.ndarray] | None = None
-        for kp_data in keypoints:
-            kp_xy = kp_data.xy[0].cpu().numpy()
-            if len(kp_xy) < 17:
-                continue
-            raw_conf = getattr(kp_data, "conf", None)
-            kp_conf = (
-                raw_conf[0].cpu().numpy()
-                if raw_conf is not None
-                else np.ones(len(kp_xy))
-            )
-            torso = kp_xy[[5, 6, 11, 12]]
-            torso_x = float(torso[:, 0].mean())
-            torso_y = float(torso[:, 1].mean())
-            if not (x1 <= torso_x <= x2 and y1 <= torso_y <= y2):
-                continue
-            distance = (center_x - torso_x) ** 2 + (center_y - torso_y) ** 2
-            if best is None or distance < best[0]:
-                best = (distance, kp_xy, kp_conf)
-        return None if best is None else (best[1], best[2])
+        pose_points = [kp_data.xy[0].cpu().numpy() for kp_data in keypoints]
+        pose_confidences = None
+        raw_confidences = [getattr(kp_data, "conf", None) for kp_data in keypoints]
+        if any(conf is not None for conf in raw_confidences):
+            pose_confidences = [
+                conf[0].cpu().numpy() if conf is not None else np.ones(len(points))
+                for conf, points in zip(raw_confidences, pose_points)
+            ]
+        return PoseAnalyzer.match_person(person_xyxy, pose_points, pose_confidences)
 
     @staticmethod
     def _visible_point(
@@ -1691,38 +1694,4 @@ class Perception:
         keypoints_xy: np.ndarray,
         keypoints_conf: np.ndarray | None = None,
     ) -> str:
-        """Classify posture from COCO keypoints.
-
-        Returns lying, leaning_forward (torso tilted at least 25 degrees from
-        vertical), crouched, upright, or unknown when shoulders and hips are not
-        reliably visible.
-        """
-        if keypoints_xy is None or len(keypoints_xy) < 17:
-            return "unknown"
-        visible = Perception._visible_point
-        shoulders = visible(keypoints_xy, keypoints_conf, (5, 6))
-        hips = visible(keypoints_xy, keypoints_conf, (11, 12))
-        if shoulders is None or hips is None:
-            return "unknown"
-
-        torso_length = float(np.linalg.norm(shoulders - hips))
-        if torso_length < Perception._MIN_TORSO_LENGTH:
-            return "unknown"
-
-        tilt = float(
-            np.degrees(np.arctan2(abs(shoulders[0] - hips[0]), hips[1] - shoulders[1]))
-        )
-        if tilt >= Perception._LYING_TILT_DEGREES:
-            return "lying"
-        if tilt >= Perception._LEANING_TILT_DEGREES:
-            return "leaning_forward"
-
-        knees = visible(keypoints_xy, keypoints_conf, (13, 14))
-        ankles = visible(keypoints_xy, keypoints_conf, (15, 16))
-        if knees is not None and ankles is not None:
-            if (
-                abs(ankles[1] - hips[1]) < 0.5 * torso_length
-                and abs(knees[1] - hips[1]) < 0.25 * torso_length
-            ):
-                return "crouched"
-        return "upright"
+        return PoseAnalyzer.estimate_posture(keypoints_xy, keypoints_conf)
