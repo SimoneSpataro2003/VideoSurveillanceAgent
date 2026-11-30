@@ -26,7 +26,10 @@ no longer required.
 
 ## Detection and reasoning pipeline
 
-YOLO-World and YOLO-Pose run on every frame with confidence 0.25. Their
+For a detailed Italian walkthrough, see [Flusso di analisi video](docs/flusso-analisi-video.md).
+
+YOLO-World and YOLO-Pose run on every frame. In Burglary, face-covering
+detections use confidence above 0.20; other detections use above 0.25. Their
 detections, bounding boxes and visible keypoints are processed by Python
 geometry and pose helpers, which emit atomic facts for DP-SR.
 Ultralytics ByteTrack associates YOLO-World person detections across frames,
@@ -70,14 +73,30 @@ In Burglary, the rules identify `thief` immediately for a pose compatible
 with kicking at the entrance or a suspicious tool overlapping both the person
 and the same entrance. A suspicious posture at the door identifies `thief`
 only after 300 elapsed frames for the same person ID, and only in frames where
-that posture is detected. Counting starts at the first such frame; gaps shorter
-than 30 consecutive frames without a suspicious posture count as elapsed time,
-while a gap of 30 resets the count. An `unknown` posture, missing detections,
-leaving the door and changes of ID also count as gaps for the previous ID.
+there is a suspicious or unknown posture at the entrance. Counting starts with
+either a suspicious or an `unknown` posture; both continue a sequence and reset
+its gap. Gaps shorter than 30 consecutive frames
+with a concrete non-suspicious posture or without the person at the entrance
+count as elapsed time; a gap of 30 resets the count. Missing detections, leaving
+the door and changes of ID count as gaps for the previous ID. An unknown posture
+can also be reported as a potential anomaly, including during a confirmed event.
+Even 300 frames of unknown posture can trigger `thief`; uncertainty is not
+proof of suspicious behavior and this choice can increase false positives.
 At 30 FPS, 300 frames equal 10 seconds; at other frame rates the duration
 differs. This per-person count is separate from the scene-level output
-interval described above.
-A torso inclination of at least 30 degrees, lying or crouching is considered
+interval described above. Once confirmed, the anomaly interval is reported
+retroactively from the first frame in that qualifying sequence; LIME uses that
+same starting frame.
+
+Once Burglary identifies a thief, its rules remember that person ID until the
+video ends and emit `thief` whenever that ID is detected again, including away
+from the entrance. The box is red in those frames; no box is drawn while the
+person is not detected. A temporary disappearance does not erase the state if
+the tracker later returns the same ID. A new ID does not inherit it. Subsequent
+frames without current evidence have reason `previously_identified_thief`.
+Tracking errors can therefore retain or transfer a label incorrectly.
+
+A torso inclination of at least 25 degrees, lying or crouching is considered
 suspicious. The angle is a 2D estimate and the threshold is a heuristic, not a
 guarantee against false positives.
 The kick heuristic checks an extended leg that is raised or predominantly
@@ -85,10 +104,20 @@ horizontal, with an ankle inside
 the door box; a single pose cannot prove motion or contact. A pose-box centre
 can match multiple person boxes, so ambiguous detections can affect results.
 
-A face-covering box that partially overlaps the door box produces a
-`covered_face` potential anomaly, not `thief`. A person at the entrance with
+A face covering associated with a person at the entrance can identify `thief`
+after 300 elapsed frames for that person ID, with a default 30-frame gap tolerance.
+There is no separate `covered_face` potential anomaly. The configuration
+keys `prolonged_face_covering_frames` and `face_covering_gap_frames` control the
+face-covering sequence independently of the posture settings.
+If omitted, they inherit the corresponding posture settings for compatibility.
+The association uses the covering's center and an estimated head region of the
+person box; it is an approximation, not proof that the face is covered. Once
+confirmed, the event interval and LIME start at the first face-covering frame
+in the qualifying sequence.
+A person at the entrance with
 no matched pose or insufficient reliable torso keypoints produces an
-`unknown_posture` potential anomaly. Candidate descriptions are declared in
+`unknown_posture` potential anomaly, and can start or continue a posture
+sequence. Candidate descriptions are declared in
 the scenario rules and propagated with candidate facts; they do not enable VLM
 anomaly validation.
 
@@ -112,8 +141,9 @@ must consume the emitted `object_bbox`, `person_bbox`, `face_bbox`, `area_edge`,
 `untracked_frame`. `--frame-skip` must be 1.
 To provide event reasons, custom rules can emit
 `anomaly_reason(ID, Type, Reason)` or `candidate_reason(ID, Type, Reason)` in
-the same answer as the corresponding event. If no reason is supplied, output
-explicitly says `not specified by rules`.
+the same answer as the corresponding event. Only explicitly supplied, specific
+reasons are included in the output; events without one have no generic reason
+text appended.
 
 The annotated video is saved as `outputs/video/<video-name>_yolo.mp4` after
 reasoning; confirmed and potential events are shown in red and yellow.
@@ -124,9 +154,12 @@ previous runs are not removed.
 
 ## LIME explanations
 
-For each confirmed anomaly, the agent reads the first frame directly from the
-video and uses LIME to explain the YOLO-World detection associated with the event
-ID. Potential anomalies are still reported but do not produce LIME images. The
+After all frames and DP-SR results have been processed, the agent reads the first
+frame of each confirmed anomaly directly from the video and uses LIME to explain
+the YOLO-World detection associated with the event ID. Anomalies and potential
+anomalies are reported as soon as DP-SR returns them, marked `in progress`, and
+again with their final interval and reasons when the interval closes. Potential
+anomalies do not produce LIME images. The
 PNG is saved in `outputs/lime/`; its filename includes the frame, category and
 event number so simultaneous events do not overwrite each other. No separate
 event frame or LIME JSON is saved.
@@ -135,8 +168,9 @@ The saved image path is recorded in `agent.log`, not printed to the console.
 The PNG shows up to ten influential superpixels: green supports the detection
 score and red opposes it; the white rectangle is the original bounding box.
 
-LIME runs YOLO on 200 perturbed images per confirmed event, so it can considerably slow
-down processing. For each perturbation, its score is the highest confidence of
+LIME runs YOLO on 200 perturbed images per confirmed event, so the final
+explanation phase can take considerable time even though it no longer interrupts
+frame scanning. For each perturbation, its score is the highest confidence of
 a detection of the same class whose box has intersection over union (IoU) of
 at least 0.5 with the original box, or zero if none matches. If the event ID
 does not identify a YOLO detection in that frame, or the detection is not found

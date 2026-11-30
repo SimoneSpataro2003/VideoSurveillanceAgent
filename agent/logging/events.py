@@ -499,11 +499,13 @@ def format_anomaly(anomaly: Anomaly, fps: float) -> str:
 def _format_event_detection(
     event_type: str, start: int, end: int, fps: float, reasons: tuple[str, ...]
 ) -> str:
-    reason_text = ", ".join(reasons) if reasons else "not specified by rules"
-    return (
+    message = (
         f"{event_type} detected: {start / fps:.1f}s (frame {start}) "
-        f"- {end / fps:.1f}s (frame {end}) | reasons: {reason_text}"
+        f"- {end / fps:.1f}s (frame {end})"
     )
+    if reasons:
+        message += f" | reasons: {', '.join(reasons)}"
+    return message
 
 
 def format_candidate_response(result: VLMResult) -> str:

@@ -1,9 +1,11 @@
 {
   "doors": ["door"],
-  "face_coverings": ["mask"],
+  "face_coverings": ["mask", "face_mask", "balaclava", "hood"],
+  "face_covering_min_confidence_percent": 20,
   "suspicious_tools": ["wrench", "hammer", "bolt_cutter"],
-  "firearm_min_confidence_percent": 15,
   "suspicious_postures": ["leaning_forward", "lying", "crouched"],
   "prolonged_posture_frames": 300,
-  "posture_gap_frames": 30
+  "posture_gap_frames": 30,
+  "prolonged_face_covering_frames": 300,
+  "face_covering_gap_frames": 30
 }

@@ -38,6 +38,11 @@ Represents the bounding box of a detected person in image coordinates.
 Coordinates are integer thousandths of a pixel so the reasoning engine can
 compare box edges without rounding fractional detector coordinates to pixels.
 
+### `person_at_entrance(PersonID, AreaID)`
+
+Associates a person with an overlapping entrance area. Python emits this fact
+from the area polygon; Burglary rules can also derive it from bounding boxes.
+
 ### `door_bbox(AreaID, X1, Y1, X2, Y2)`
 
 Represents the axis-aligned bounding box of an entrance area in image
@@ -68,6 +73,26 @@ the person's box in diagnostic video, not by an additional overlapping object
 box. A semantic person detection that is mostly contained in a much larger
 detected person box is discarded as a fragment rather than treated as evidence
 of a face covering.
+
+---
+
+### `person_face_covering(PersonID, Class)`
+
+The current perception pipeline emits this fact when a detected face covering
+is associated with the closest compatible person's estimated head region.
+Burglary combines it with `person_at_entrance` and counts elapsed frames per
+person ID; the covering's frame-local object ID is not used for the count.
+The geometric association is an approximation, not proof that the face is covered.
+
+---
+
+### `face_bbox(FaceID, Class, X1, Y1, X2, Y2)`
+
+Represents a detected face-covering bounding box. When associated with a person,
+`FaceID` follows that person's stable tracking ID within the video
+(`face_<PersonID>`); otherwise the frame-local detection ID is used. Rules
+should use the class and coordinates for geometry rather than treating an
+unassociated detection ID as a track.
 
 ---
 

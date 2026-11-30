@@ -20,7 +20,7 @@ from ..common.text import sanitize_atom
 from ..model.types import Area, PerceptionFrame, TrackAssignment
 from .door import locate_door
 from .explain import LimeDetectionExplainer
-from .geometry import box_overlaps_area, boxes_intersect
+from .geometry import associate_face_covering, box_overlaps_area, boxes_intersect
 from .pose import PoseAnalyzer
 from .video import read_source_frame, save_source_frame
 from .vocabulary import ScenarioVocabulary
@@ -76,6 +76,7 @@ class ExperimentalPerception:
     """YOLO detections serialized as per-frame geometric facts."""
 
     _PERSON_TRACK_BUFFER = 30
+    _DETECTION_MIN_CONFIDENCE = 0.25
 
     def __init__(
         self,
@@ -250,6 +251,19 @@ class ExperimentalPerception:
             if x1 >= x2 or y1 >= y2:
                 raise RuntimeError("YOLO-World returned an empty bounding box")
 
+        selected = [
+            index for index, (name, confidence) in enumerate(zip(names, confidences))
+            if confidence > (
+                self._vocabulary.face_covering_min_confidence
+                if name in self._vocabulary.face_coverings
+                else self._DETECTION_MIN_CONFIDENCE
+            )
+        ]
+        xyxys = [xyxys[index] for index in selected]
+        classes = [classes[index] for index in selected]
+        confidences = [confidences[index] for index in selected]
+        names = [names[index] for index in selected]
+
         person_indices = [
             i for i, name in enumerate(names)
             if (name == "person" or self._vocabulary.face_covering_for_person_prompt(name) is not None)
@@ -306,7 +320,34 @@ class ExperimentalPerception:
             detections.append(_Detection(
                 identifier, name, float(confidence), tuple(float(value) for value in xyxy)
             ))
+
+        person_boxes = self._person_boxes(detections)
+        for index, detection in enumerate(detections):
+            if detection.class_name not in self._vocabulary.face_coverings:
+                continue
+            person_id = associate_face_covering(detection.xyxy, person_boxes)
+            if person_id is not None:
+                detections[index] = _Detection(
+                    f"face_{person_id}",
+                    detection.class_name,
+                    detection.confidence,
+                    detection.xyxy,
+                )
         return detections
+
+    def _person_boxes(
+        self, detections: list[_Detection]
+    ) -> list[tuple[int | str, tuple[float, float, float, float]]]:
+        return [
+            (detection.identifier, detection.xyxy)
+            for detection in detections
+            if detection.class_name not in self._vocabulary.doors
+            and detection.class_name not in self._vocabulary.face_coverings
+            and (
+                detection.class_name == "person"
+                or self._vocabulary.face_covering_for_person_prompt(detection.class_name) is not None
+            )
+        ]
 
     def _detection_facts(self, detections: list[_Detection], areas: list[Area]) -> list[str]:
         facts: list[str] = []
@@ -318,7 +359,9 @@ class ExperimentalPerception:
             facts.append(f"suspicious_posture_class({class_name})")
         facts.append(f"prolonged_posture_frames({self._vocabulary.prolonged_posture_frames})")
         facts.append(f"posture_gap_frames({self._vocabulary.posture_gap_frames})")
-        person_boxes: list[tuple[int | str, tuple[float, float, float, float]]] = []
+        facts.append(f"prolonged_face_covering_frames({self._vocabulary.prolonged_face_covering_frames})")
+        facts.append(f"face_covering_gap_frames({self._vocabulary.face_covering_gap_frames})")
+        person_boxes = self._person_boxes(detections)
         tool_boxes: list[tuple[int | str, tuple[float, float, float, float]]] = []
         face_detections: list[tuple[int | str, str, tuple[float, float, float, float]]] = []
         for detection in detections:
@@ -327,8 +370,6 @@ class ExperimentalPerception:
                 continue
             covering = self._vocabulary.face_covering_for_person_prompt(name)
             if name in self._vocabulary.face_coverings:
-                coords = ",".join(str(self._coordinate(value)) for value in xyxy)
-                facts.append(f"face_bbox({identifier},{name},{coords})")
                 face_detections.append((identifier, name, xyxy))
                 continue
             if covering is not None:
@@ -339,7 +380,6 @@ class ExperimentalPerception:
             facts.append(self._box_fact("object_bbox", identifier, xyxy))
             if name == "person":
                 facts.append(self._box_fact("person_bbox", identifier, xyxy))
-                person_boxes.append((identifier, xyxy))
             if name in self._vocabulary.suspicious_tools:
                 facts.append(f"threat_object({identifier})")
                 tool_boxes.append((identifier, xyxy))
@@ -348,7 +388,7 @@ class ExperimentalPerception:
         for person_id, person_box in person_boxes:
             for area in entrance_areas:
                 if box_overlaps_area(area.polygon, person_box):
-                    facts.append(f"person_at_door({person_id})")
+                    facts.append(f"person_at_entrance({person_id},{area.area_id})")
             for tool_id, tool_box in tool_boxes:
                 if boxes_intersect(person_box, tool_box):
                     facts.append(f"person_tool_overlap({person_id},{tool_id})")
@@ -356,12 +396,13 @@ class ExperimentalPerception:
                         if box_overlaps_area(area.polygon, person_box) and box_overlaps_area(area.polygon, tool_box):
                             facts.append(f"tool_at_entrance({tool_id},{area.area_id})")
                             facts.append(f"person_with_tool_at_door({person_id})")
-        for face_id, _face_class, face_box in face_detections:
-            for person_id, person_box in person_boxes:
-                if boxes_intersect(person_box, face_box):
-                    for area in entrance_areas:
-                        if box_overlaps_area(area.polygon, person_box):
-                            facts.append(f"covered_face_at_door({face_id})")
+        for face_id, face_class, face_box in face_detections:
+            person_id = associate_face_covering(face_box, person_boxes)
+            face_identifier = f"face_{person_id}" if person_id is not None else face_id
+            coords = ",".join(str(self._coordinate(value)) for value in face_box)
+            facts.append(f"face_bbox({face_identifier},{face_class},{coords})")
+            if person_id is not None:
+                facts.append(f"person_face_covering({person_id},{face_class})")
         return facts
 
     def _pose_facts(
@@ -486,7 +527,10 @@ class ExperimentalPerception:
             )
         elif self._frame_size != (frame.shape[1], frame.shape[0]):
             raise RuntimeError("Video frame dimensions changed during processing")
-        world_result = self._world.predict(frame, conf=0.25, device=self._device, verbose=False)[0]
+        world_confidence = min(
+            self._DETECTION_MIN_CONFIDENCE, self._vocabulary.face_covering_min_confidence
+        )
+        world_result = self._world.predict(frame, conf=world_confidence, device=self._device, verbose=False)[0]
         pose_result = self._pose.predict(frame, conf=0.25, device=self._device, verbose=False)[0]
         detections = self._extract_detections(world_result)
         areas = self._select_areas(frame, detections)
@@ -551,7 +595,8 @@ class ExperimentalPerception:
             self._track_assignments[key] = assignment.track_id
 
     def write_debug_video(
-        self, confirmed_frames: dict[str, set[int]], potential_frames: dict[str, set[int]]
+        self, confirmed_frames: dict[str, set[int]], potential_frames: dict[str, set[int]],
+        thief_frames: dict[str, set[int]] | None = None,
     ) -> Path:
         if self._writer is None:
             raise RuntimeError("No frames were processed")
@@ -578,10 +623,27 @@ class ExperimentalPerception:
                 for area in self._area_records[frame_id]:
                     points = np.rint(np.asarray(area.polygon.exterior.coords)).astype(np.int32)
                     cv2.polylines(frame, [points], True, (0, 255, 0), 2)
+                person_boxes = self._person_boxes(detections)
                 for detection in detections:
                     detection_id = str(detection.identifier)
                     key = self._track_assignments.get((frame_id, detection_id), detection_id)
-                    if frame_id in confirmed_frames.get(key, set()):
+                    person_key = None
+                    if detection.class_name in self._vocabulary.face_coverings:
+                        person_id = associate_face_covering(detection.xyxy, person_boxes)
+                        if person_id is None:
+                            label = f"{detection.class_name} persona=non_associata"
+                        else:
+                            person_key = self._track_assignments.get(
+                                (frame_id, str(person_id)), str(person_id)
+                            )
+                            label = f"{detection.class_name} persona={person_key}"
+                    else:
+                        label = f"{detection.class_name} id={key}"
+                    if frame_id in confirmed_frames.get(key, set()) or (
+                        person_key is not None
+                        and thief_frames is not None
+                        and frame_id in thief_frames.get(person_key, set())
+                    ):
                         color = (0, 0, 255)
                     elif frame_id in potential_frames.get(key, set()):
                         color = (0, 165, 255)
@@ -590,7 +652,7 @@ class ExperimentalPerception:
                     x1, y1, x2, y2 = (round(value) for value in detection.xyxy)
                     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
                     cv2.putText(
-                        frame, f"{detection.class_name} id={key} {detection.confidence:.2f}",
+                        frame, f"{label} {detection.confidence:.2f}",
                         (x1, max(15, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA,
                     )
                 writer.write(frame)

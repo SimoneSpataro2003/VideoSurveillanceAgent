@@ -31,7 +31,6 @@ weapon_class(sword).
 face_covering_class(mask).
 face_covering_class(face_mask).
 face_covering_class(balaclava).
-face_covering_class(ski_mask).
 face_covering_class(helmet).
 face_covering_class(motorcycle_helmet).
 face_covering_class(hood).

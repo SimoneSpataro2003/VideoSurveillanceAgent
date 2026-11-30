@@ -14,7 +14,7 @@ def test_vocabulary_is_read_from_perception_config(tmp_path: Path) -> None:
     config.write_text(
         '{"doors":["front_door"],"suspicious_tools":["crowbar"],'
         '"firearms":["gun"],"specific_firearms":["pistol"],'
-        '"face_coverings":["ski_mask"],'
+        '"face_coverings":["balaclava"],'
         '"face_covering_person_prompts":[["hooded person","hood"]]}',
         encoding="utf-8",
     )
@@ -26,7 +26,7 @@ def test_vocabulary_is_read_from_perception_config(tmp_path: Path) -> None:
     assert vocabulary.specific_firearms == {"pistol"}
     assert vocabulary.face_covering_for_person_prompt("hooded_person") == "hood"
     assert set(vocabulary.prompts) == {
-        "front door", "crowbar", "gun", "pistol", "ski mask", "hooded person",
+        "front door", "crowbar", "gun", "pistol", "balaclava", "hooded person",
     }
 
 
@@ -34,17 +34,21 @@ def test_scenario_configurations_are_isolated() -> None:
     burglary = ScenarioVocabulary.from_config_file(EXAMPLES / "burglary" / "perception.json")
     robbery = ScenarioVocabulary.from_config_file(EXAMPLES / "robbery" / "perception.json")
     guns = ScenarioVocabulary.from_config_file(EXAMPLES / "guns" / "perception.json")
+    assert "ski_mask" not in burglary.face_coverings | robbery.face_coverings
 
     assert burglary.doors == {"door"}
     assert not any("bag" in name for name in burglary.suspicious_tools)
     assert burglary.suspicious_tools == {"wrench", "hammer", "bolt_cutter"}
-    assert burglary.face_coverings == {"mask"}
+    assert burglary.face_coverings == {"mask", "face_mask", "balaclava", "hood"}
+    assert burglary.face_covering_min_confidence == 0.20
     assert burglary.suspicious_postures == {"leaning_forward", "lying", "crouched"}
     assert burglary.prolonged_posture_frames == 300
     assert burglary.posture_gap_frames == 30
+    assert burglary.prolonged_face_covering_frames == 300
+    assert burglary.face_covering_gap_frames == 30
     assert burglary.face_covering_for_person_prompt("person_wearing_a_mask") is None
     assert not robbery.doors
-    assert burglary.firearm_min_confidence == 0.15
+    assert burglary.firearm_min_confidence is None
     assert robbery.firearm_min_confidence == 0.02
     assert guns.firearm_min_confidence == 0.10
     assert guns.firearms_only
@@ -66,6 +70,21 @@ def test_scenario_configurations_are_isolated() -> None:
     assert {"knife", "baseball_bat", "crowbar", "axe", "machete", "sword"} <= (
         robbery.suspicious_tools
     )
+
+
+def test_face_covering_limits_are_independent_and_preserve_legacy_defaults(tmp_path: Path) -> None:
+    config = tmp_path / "perception.json"
+    config.write_text('{"prolonged_posture_frames": 45, "posture_gap_frames": 6}')
+    legacy = ScenarioVocabulary.from_config_file(config)
+    assert (legacy.prolonged_face_covering_frames, legacy.face_covering_gap_frames) == (45, 6)
+
+    config.write_text(
+        '{"prolonged_posture_frames": 45, "posture_gap_frames": 6, '
+        '"prolonged_face_covering_frames": 20, "face_covering_gap_frames": 3}'
+    )
+    independent = ScenarioVocabulary.from_config_file(config)
+    assert (independent.prolonged_posture_frames, independent.posture_gap_frames) == (45, 6)
+    assert (independent.prolonged_face_covering_frames, independent.face_covering_gap_frames) == (20, 3)
 
 
 @pytest.mark.parametrize("scenario", ["burglary", "robbery"])
@@ -92,6 +111,13 @@ def test_every_prompt_class_comes_from_the_configuration(scenario: str) -> None:
         '{"firearm_min_confidence_percent": 101}',
         '{"firearms_only": "yes"}',
         '{"face_covering_person_prompts": [["mask"]]}',
+        '{"prolonged_face_covering_frames": 0}',
+        '{"prolonged_face_covering_frames": true}',
+        '{"face_covering_gap_frames": 0}',
+        '{"face_covering_gap_frames": 1.5}',
+        '{"face_covering_min_confidence_percent": 0}',
+        '{"face_covering_min_confidence_percent": true}',
+        '{"face_covering_min_confidence_percent": 101}',
     ],
 )
 def test_invalid_perception_config_is_rejected(tmp_path: Path, config: str) -> None:

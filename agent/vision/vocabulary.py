@@ -18,11 +18,14 @@ class ScenarioVocabulary:
     firearm_min_confidence: float | None = None
     firearms_only: bool = False
     face_coverings: frozenset[str] = frozenset()
+    face_covering_min_confidence: float = 0.25
     doors: frozenset[str] = frozenset()
     suspicious_postures: frozenset[str] = frozenset()
     face_covering_person_prompts: tuple[tuple[str, str], ...] = ()
     prolonged_posture_frames: int = 300
     posture_gap_frames: int = 30
+    prolonged_face_covering_frames: int = 300
+    face_covering_gap_frames: int = 30
 
     @classmethod
     def from_config_file(cls, path: str | Path) -> ScenarioVocabulary:
@@ -37,7 +40,8 @@ class ScenarioVocabulary:
         allowed = set(class_keys) | {
             "firearm_min_confidence_percent", "firearms_only",
             "face_covering_person_prompts", "prolonged_posture_frames",
-            "posture_gap_frames",
+            "posture_gap_frames", "prolonged_face_covering_frames",
+            "face_covering_gap_frames", "face_covering_min_confidence_percent",
         }
         unknown = set(config) - allowed
         if unknown:
@@ -58,6 +62,9 @@ class ScenarioVocabulary:
             type(percent) is not int or not 0 <= percent <= 100
         ):
             raise ValueError("firearm_min_confidence_percent must be an integer from 0 to 100")
+        face_percent = config.get("face_covering_min_confidence_percent", 25)
+        if type(face_percent) is not int or not 1 <= face_percent <= 100:
+            raise ValueError("face_covering_min_confidence_percent must be an integer from 1 to 100")
         firearms_only = config.get("firearms_only", False)
         if not isinstance(firearms_only, bool):
             raise ValueError("firearms_only must be a boolean")
@@ -74,10 +81,18 @@ class ScenarioVocabulary:
             raise ValueError("face_covering_person_prompts must contain [text, class] pairs")
         prolonged_posture_frames = config.get("prolonged_posture_frames", 300)
         posture_gap_frames = config.get("posture_gap_frames", 30)
+        prolonged_face_covering_frames = config.get(
+            "prolonged_face_covering_frames", prolonged_posture_frames
+        )
+        face_covering_gap_frames = config.get("face_covering_gap_frames", posture_gap_frames)
         if type(prolonged_posture_frames) is not int or prolonged_posture_frames < 1:
             raise ValueError("prolonged_posture_frames must be a positive integer")
         if type(posture_gap_frames) is not int or posture_gap_frames < 1:
             raise ValueError("posture_gap_frames must be a positive integer")
+        if type(prolonged_face_covering_frames) is not int or prolonged_face_covering_frames < 1:
+            raise ValueError("prolonged_face_covering_frames must be a positive integer")
+        if type(face_covering_gap_frames) is not int or face_covering_gap_frames < 1:
+            raise ValueError("face_covering_gap_frames must be a positive integer")
 
         specific = classes["specific_firearms"]
         firearms = classes["firearms"] | specific
@@ -89,11 +104,14 @@ class ScenarioVocabulary:
             firearm_min_confidence=percent / 100 if percent is not None else None,
             firearms_only=firearms_only,
             face_coverings=classes["face_coverings"],
+            face_covering_min_confidence=face_percent / 100,
             doors=classes["doors"],
             suspicious_postures=classes["suspicious_postures"],
             face_covering_person_prompts=tuple((item[0], item[1]) for item in prompts),
             prolonged_posture_frames=prolonged_posture_frames,
             posture_gap_frames=posture_gap_frames,
+            prolonged_face_covering_frames=prolonged_face_covering_frames,
+            face_covering_gap_frames=face_covering_gap_frames,
         )
 
     @property

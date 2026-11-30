@@ -264,6 +264,8 @@ class TestPerceptionPipeline:
 
         assert "object(1,person,200,225)" in frame.facts
         assert "in_area(door_roi,1)" in frame.facts
+        assert "person_at_entrance(1,door_roi)" in frame.facts
+        assert not any(fact.startswith("person_at_door(") for fact in frame.facts)
         assert ("wearing_face_covering(1,mask)" in frame.facts) is not semantic
         perception.close()
 

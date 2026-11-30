@@ -66,6 +66,8 @@ class FakeLogger:
     def __init__(self) -> None:
         self.anomalies: list[str] = []
         self.potential_anomalies: list[str] = []
+        self.output: list[str] = []
+        self.live_output: list[str] = []
         self.perception_messages: list[tuple[str, bool, bool]] = []
         self.info_messages: list[tuple[str, bool]] = []
 
@@ -76,10 +78,18 @@ class FakeLogger:
         self.perception_messages.append((message, console, persist))
 
     def potential_anomaly(self, message: str, **_kwargs) -> None:
+        self.live_output.append(message)
+        if message.endswith(" | in progress"):
+            return
         self.potential_anomalies.append(message)
+        self.output.append(message)
 
     def anomaly(self, message: str, **_kwargs) -> None:
+        self.live_output.append(message)
+        if message.endswith(" | in progress"):
+            return
         self.anomalies.append(message)
+        self.output.append(message)
 
 
 def build_agent(
@@ -170,7 +180,7 @@ def test_explains_only_confirmed_anomalies_even_when_frames_coincide(tmp_path: P
 def test_lime_receives_event_frame_and_detection_ids(tmp_path: Path) -> None:
     result = ReasoningResult(
         (Anomaly("7", 0, 0, "thief"), Anomaly("8", 0, 0, "other")),
-        (CandidateAnomaly("9", 0, 0, "Possible", "covered_face"),),
+        (CandidateAnomaly("9", 0, 0, "Possible", "unknown_posture"),),
     )
     agent, _, logger = build_agent(
         frames=[PerceptionFrame(0, ())], results=[result], output_dir=tmp_path
@@ -191,6 +201,44 @@ def test_lime_receives_event_frame_and_detection_ids(tmp_path: Path) -> None:
     assert any("LIME explanation saved" in message and not console for message, console in logger.info_messages)
     assert not any("LIME explanation saved" in message and console for message, console in logger.info_messages)
     assert any("LIME unavailable" in message for message, _ in logger.info_messages)
+
+
+def test_lime_runs_after_scan_and_drain_for_closed_and_final_events(tmp_path: Path) -> None:
+    frames = [PerceptionFrame(frame, ()) for frame in range(32)]
+    results = [ReasoningResult((), (), frame_id=frame) for frame in range(32)]
+    results[0] = ReasoningResult(
+        (Anomaly("1", 0, 0, "thief"),),
+        (CandidateAnomaly("1", 0, 0, "Possible", "unknown"),),
+        frame_id=0,
+    )
+    results[31] = ReasoningResult((Anomaly("2", 31, 31, "other"),), (), frame_id=31)
+    agent, perception, logger = build_agent(frames=frames, results=results, output_dir=tmp_path)
+    drained = False
+    calls = []
+
+    def drain() -> list[ReasoningResult]:
+        nonlocal drained
+        assert perception.has_ended()
+        assert len(logger.anomalies) == 1
+        assert not calls
+        drained = True
+        return []
+
+    def explain(frame_id: int, detection_id: str, output_path: Path) -> bool:
+        assert perception.has_ended() and drained
+        assert len(logger.anomalies) == 2
+        calls.append((frame_id, detection_id, output_path.name))
+        return True
+
+    agent.reasoner.drain = drain
+    agent._explain_event = explain
+    agent.run()
+
+    assert calls == [
+        (0, "1", "example_frame_0_anomaly_1.png"),
+        (31, "2", "example_frame_31_anomaly_2.png"),
+    ]
+    assert len(logger.potential_anomalies) == 1
 
 
 def test_potential_anomaly_does_not_prevent_later_confirmed_frame(tmp_path: Path) -> None:
@@ -222,6 +270,7 @@ def test_candidate_and_confirmed_in_same_result_explain_earliest_confirmed(
         )
     )
     agent._flush_events()
+    agent._generate_explanations()
     assert perception.explanation_requests == [
         (9, str(tmp_path / "lime" / "example_frame_9_anomaly_1.png")),
     ]
@@ -267,6 +316,7 @@ def test_only_confirmed_image_is_written_from_the_source_frame(tmp_path: Path) -
         )
     )
     agent._flush_events()
+    agent._generate_explanations()
     confirmed = cv2.imread(str(tmp_path / "lime" / "example_frame_2_anomaly_1.png"))
     assert confirmed is not None and abs(float(confirmed.mean()) - 220) < 10
     assert list((tmp_path / "lime").glob("*.png")) == [
@@ -303,10 +353,11 @@ def test_failed_save_does_not_mark_frame_as_saved(tmp_path: Path) -> None:
     original_save = agent._explain_event
     agent._explain_event = fail_save
     agent._handle_reasoning_result(result)
-    with pytest.raises(OSError, match="cannot write"):
-        agent._flush_events()
-    agent._explain_event = original_save
     agent._flush_events()
+    with pytest.raises(OSError, match="cannot write"):
+        agent._generate_explanations()
+    agent._explain_event = original_save
+    agent._generate_explanations()
     assert perception.explanation_requests == [(3, str(tmp_path / "lime" / "example_frame_3_anomaly_1.png"))]
 
 
@@ -321,13 +372,91 @@ def test_suspicious_only_event_does_not_generate_lime(tmp_path: Path) -> None:
     assert not (tmp_path / "lime").exists()
 
 
+def test_potential_and_confirmation_are_printed_in_frame_order(
+    tmp_path: Path,
+) -> None:
+    agent, _, logger = build_agent(frames=[], results=[], output_dir=tmp_path)
+    agent._handle_reasoning_result(
+        ReasoningResult(
+            (),
+            (
+                CandidateAnomaly(
+                    "1",
+                    146,
+                    146,
+                    "Possible",
+                    "unknown_posture",
+                    ("unknown_posture_at_door",),
+                ),
+            ),
+            frame_id=146,
+        )
+    )
+    agent._handle_reasoning_result(
+        ReasoningResult(
+            (
+                Anomaly(
+                    "1",
+                    147,
+                    600,
+                    "thief",
+                    (
+                        "prolonged_face_covering_at_door",
+                        "prolonged_posture_at_door",
+                        "unknown_posture_at_door",
+                    ),
+                ),
+            ),
+            (),
+            frame_id=147,
+        )
+    )
+
+    agent._flush_events()
+
+    assert logger.potential_anomalies == [
+        "unknown_posture detected: 4.9s (frame 146) - 4.9s (frame 146) | "
+        "reasons: unknown_posture_at_door"
+    ]
+    assert logger.anomalies == [
+        "thief detected: 4.9s (frame 147) - 20.0s (frame 600) | "
+        "reasons: prolonged_face_covering_at_door, prolonged_posture_at_door, "
+        "unknown_posture_at_door"
+    ]
+    assert logger.output == [
+        "unknown_posture detected: 4.9s (frame 146) - 4.9s (frame 146) | "
+        "reasons: unknown_posture_at_door",
+        "thief detected: 4.9s (frame 147) - 20.0s (frame 600) | "
+        "reasons: prolonged_face_covering_at_door, prolonged_posture_at_door, "
+        "unknown_posture_at_door",
+    ]
+
+
+def test_unconfirmed_unknown_posture_candidate_is_reported_at_flush(
+    tmp_path: Path,
+) -> None:
+    agent, _, logger = build_agent(frames=[], results=[], output_dir=tmp_path)
+    agent._handle_reasoning_result(
+        ReasoningResult(
+            (),
+            (CandidateAnomaly("1", 4, 4, "Possible", "unknown_posture"),),
+        )
+    )
+
+    agent._flush_events()
+
+    assert logger.potential_anomalies == [
+        "unknown_posture detected: 0.1s (frame 4) - 0.1s (frame 4)"
+    ]
+
+
 def test_events_close_after_30_empty_frames_without_extending_the_interval(tmp_path: Path) -> None:
     agent, perception, logger = build_agent(frames=[], results=[], output_dir=tmp_path)
     for frame_id, entity in ((10, "1"), (40, "2")):
         agent._handle_reasoning_result(
             ReasoningResult(
                 (Anomaly(entity, frame_id, frame_id, "suspicious_tool"),),
-                (CandidateAnomaly(entity, frame_id, frame_id, "Possible", "covered_face"),),
+                (CandidateAnomaly(entity, frame_id, frame_id, "Possible", "test_candidate"),),
                 frame_id=frame_id,
             )
         )
@@ -335,17 +464,129 @@ def test_events_close_after_30_empty_frames_without_extending_the_interval(tmp_p
     assert not logger.anomalies
     agent._handle_reasoning_result(ReasoningResult((), (), frame_id=70))
     assert logger.anomalies == [
-        "suspicious_tool detected: 0.3s (frame 10) - 1.3s (frame 40) | reasons: not specified by rules"
+        "suspicious_tool detected: 0.3s (frame 10) - 1.3s (frame 40)"
     ]
     assert logger.potential_anomalies == [
-        "covered_face detected: 0.3s (frame 10) - 1.3s (frame 40) | reasons: not specified by rules"
+        "test_candidate detected: 0.3s (frame 10) - 1.3s (frame 40)"
     ]
     agent._handle_reasoning_result(ReasoningResult((Anomaly("3", 71, 71, "suspicious_tool"),), (), frame_id=71))
     agent._flush_events()
-    assert logger.anomalies[-1] == (
-        "suspicious_tool detected: 2.4s (frame 71) - 2.4s (frame 71) | reasons: not specified by rules"
-    )
+    assert logger.anomalies == [
+        "suspicious_tool detected: 0.3s (frame 10) - 1.3s (frame 40)",
+        "suspicious_tool detected: 2.4s (frame 71) - 2.4s (frame 71)",
+    ]
+    assert logger.potential_anomalies == [
+        "test_candidate detected: 0.3s (frame 10) - 1.3s (frame 40)"
+    ]
+    agent._generate_explanations()
     assert [frame for frame, _ in perception.explanation_requests] == [10, 71]
+
+
+def test_events_are_announced_immediately_and_completed_once(tmp_path: Path) -> None:
+    agent, perception, logger = build_agent(frames=[], results=[], output_dir=tmp_path)
+    candidate = CandidateAnomaly(
+        "1", 146, 146, "Possible", "unknown_posture", ("unknown_posture_at_door",)
+    )
+    agent._handle_reasoning_result(ReasoningResult((), (candidate,), frame_id=146))
+    assert logger.live_output == [
+        "unknown_posture detected: 4.9s (frame 146) - 4.9s (frame 146) | "
+        "reasons: unknown_posture_at_door | in progress"
+    ]
+
+    agent._handle_reasoning_result(
+        ReasoningResult(
+            (Anomaly("1", 146, 445, "thief", ("prolonged_posture_at_door",)),),
+            (),
+            frame_id=445,
+        )
+    )
+    assert any(
+        "thief detected: 4.9s (frame 146)" in message
+        and message.endswith(" | in progress")
+        for message in logger.live_output
+    )
+    agent._handle_reasoning_result(
+        ReasoningResult(
+            (Anomaly("1", 146, 446, "thief", ("kicking_at_door",)),),
+            (),
+            frame_id=446,
+        )
+    )
+    assert sum(message.startswith("thief detected:") for message in logger.live_output) == 1
+    assert not perception.explanation_requests
+
+    agent._flush_events()
+    assert logger.anomalies == [
+        "thief detected: 4.9s (frame 146) - 14.9s (frame 446) | "
+        "reasons: kicking_at_door, prolonged_posture_at_door"
+    ]
+    agent._generate_explanations()
+    assert [frame for frame, _ in perception.explanation_requests] == [146]
+
+
+def test_run_announces_events_before_video_ends(tmp_path: Path) -> None:
+    agent, perception, logger = build_agent(
+        frames=[PerceptionFrame(0, ()), PerceptionFrame(1, ()), PerceptionFrame(2, ())],
+        results=[],
+        output_dir=tmp_path,
+    )
+
+    def reason(frame: PerceptionFrame) -> list[ReasoningResult]:
+        if frame.frame_id == 0:
+            return [ReasoningResult(
+                (), (CandidateAnomaly("1", 0, 0, "Possible", "unknown"),), frame_id=0
+            )]
+        if frame.frame_id == 1:
+            assert logger.live_output[0].endswith(" | in progress")
+            return [ReasoningResult((Anomaly("1", 1, 1, "thief"),), (), frame_id=1)]
+        assert not perception.has_ended()
+        assert any(
+            message.startswith("thief detected:") and message.endswith(" | in progress")
+            for message in logger.live_output
+        )
+        return [ReasoningResult((), (), frame_id=2)]
+
+    agent.reasoner.reason = reason
+    agent.run()
+
+    assert len(logger.anomalies) == 1
+    assert len(logger.potential_anomalies) == 1
+    assert len(perception.explanation_requests) == 1
+
+
+def test_potentials_are_printed_before_later_confirmation(
+    tmp_path: Path,
+) -> None:
+    agent, _, logger = build_agent(frames=[], results=[], output_dir=tmp_path)
+    agent._handle_reasoning_result(
+        ReasoningResult(
+            (),
+            (
+                CandidateAnomaly("1", 99, 99, "Possible", "outside_window"),
+                CandidateAnomaly("1", 100, 100, "Possible", "inside_window"),
+                CandidateAnomaly("2", 100, 100, "Possible", "different_entity"),
+            ),
+            frame_id=100,
+        )
+    )
+    agent._handle_reasoning_result(
+        ReasoningResult((Anomaly("1", 130, 130, "thief"),), (), frame_id=130)
+    )
+
+    agent._flush_events()
+
+    assert logger.potential_anomalies == [
+        "outside_window detected: 3.3s (frame 99) - 3.3s (frame 99)",
+        "inside_window detected: 3.3s (frame 100) - 3.3s (frame 100)",
+        "different_entity detected: 3.3s (frame 100) - 3.3s (frame 100)",
+    ]
+    assert logger.anomalies == ["thief detected: 4.3s (frame 130) - 4.3s (frame 130)"]
+    assert logger.output == [
+        "outside_window detected: 3.3s (frame 99) - 3.3s (frame 99)",
+        "inside_window detected: 3.3s (frame 100) - 3.3s (frame 100)",
+        "different_entity detected: 3.3s (frame 100) - 3.3s (frame 100)",
+        "thief detected: 4.3s (frame 130) - 4.3s (frame 130)",
+    ]
 
 
 def test_simultaneous_events_in_same_category_save_distinct_images(tmp_path: Path) -> None:
@@ -358,6 +599,7 @@ def test_simultaneous_events_in_same_category_save_distinct_images(tmp_path: Pat
         )
     )
     agent._flush_events()
+    agent._generate_explanations()
     assert perception.explanation_requests == [
         (10, str(tmp_path / "lime" / "example_frame_10_anomaly_1.png")),
         (10, str(tmp_path / "lime" / "example_frame_10_anomaly_2.png")),
@@ -378,7 +620,7 @@ def test_distinct_entities_of_same_type_form_one_scene_interval(tmp_path: Path) 
 
     agent._flush_events()
     assert logger.anomalies == [
-        "break_in_attempt detected: 2.7s (frame 80) - 2.7s (frame 81) | reasons: not specified by rules",
+        "break_in_attempt detected: 2.7s (frame 80) - 2.7s (frame 81)",
     ]
 
 
@@ -393,10 +635,32 @@ def test_event_range_reports_both_frames_and_seconds(tmp_path: Path) -> None:
 
     agent._flush_events()
     assert logger.anomalies == [
-        "thief detected: 2.0s (frame 60) - 2.2s (frame 65) | reasons: not specified by rules"
+        "thief detected: 2.0s (frame 60) - 2.2s (frame 65)"
     ]
     assert logger.potential_anomalies == [
-        "unknown_posture detected: 2.5s (frame 75) - 2.7s (frame 80) | reasons: not specified by rules"
+        "unknown_posture detected: 2.5s (frame 75) - 2.7s (frame 80)"
+    ]
+
+
+def test_confirmed_anomaly_reports_and_explains_first_suspicious_frame(
+    tmp_path: Path,
+) -> None:
+    agent, perception, logger = build_agent(frames=[], results=[], output_dir=tmp_path)
+    agent._handle_reasoning_result(
+        ReasoningResult(
+            (Anomaly("1", 146, 445, "thief", ("prolonged_posture_at_door",)),),
+            (),
+        )
+    )
+    agent._flush_events()
+    agent._generate_explanations()
+
+    assert logger.anomalies == [
+        "thief detected: 4.9s (frame 146) - 14.8s (frame 445) | "
+        "reasons: prolonged_posture_at_door"
+    ]
+    assert perception.explanation_requests == [
+        (146, str(tmp_path / "lime" / "example_frame_146_anomaly_1.png"))
     ]
 
 
@@ -409,9 +673,10 @@ def test_out_of_order_results_are_grouped_in_frame_order(tmp_path: Path) -> None
     agent._receive_reasoning_result(ReasoningResult((), (), frame_id=1))
     agent._flush_events()
     assert logger.anomalies == [
-        "thief detected: 0.0s (frame 0) - 0.1s (frame 2) | reasons: not specified by rules"
+        "thief detected: 0.0s (frame 0) - 0.1s (frame 2)"
     ]
     assert agent._confirmed_frames == {"1": {0}, "2": {2}}
+    agent._generate_explanations()
     assert [frame for frame, _ in perception.explanation_requests] == [0]
 
 
@@ -439,6 +704,7 @@ def test_interval_collects_reasons_from_all_matching_events(tmp_path: Path) -> N
         "kicking_at_door, suspicious_posture_at_door",
         "thief detected: 1.1s (frame 32) - 1.1s (frame 32) | reasons: person_with_tool_at_door",
     ]
+    agent._generate_explanations()
     assert [frame for frame, _ in perception.explanation_requests] == [0, 32]
 
 

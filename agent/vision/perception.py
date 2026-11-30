@@ -17,7 +17,7 @@ from ..common.text import sanitize_atom
 from ..logging.events import format_detection_summary
 from ..model.types import Area, PerceptionFrame
 from .door import locate_door
-from .geometry import box_overlaps_area, boxes_intersect
+from .geometry import associate_face_covering, box_overlaps_area, boxes_intersect
 from .pose import PoseAnalyzer
 from .video import save_source_frame
 from .vocabulary import ScenarioVocabulary
@@ -449,6 +449,8 @@ class Perception:
             facts.append(f"suspicious_posture_class({class_name})")
         facts.append(f"prolonged_posture_frames({self._vocabulary.prolonged_posture_frames})")
         facts.append(f"posture_gap_frames({self._vocabulary.posture_gap_frames})")
+        facts.append(f"prolonged_face_covering_frames({self._vocabulary.prolonged_face_covering_frames})")
+        facts.append(f"face_covering_gap_frames({self._vocabulary.face_covering_gap_frames})")
         for area in active_areas:
             if area.area_type == "entrance_zone":
                 x1, y1, x2, y2 = area.polygon.bounds
@@ -505,7 +507,7 @@ class Perception:
                             facts.append(f"in_area({area.area_id},{object_id})")
                             if area.area_type == "entrance_zone":
                                 is_in_door_roi = True
-                                facts.append(f"person_at_door({object_id})")
+                                facts.append(f"person_at_entrance({object_id},{area.area_id})")
 
                     # YOLO-Pose una sola volta per frame e solo per chi tocca la porta
                     box_area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
@@ -664,7 +666,7 @@ class Perception:
                         if self._overlaps_area(area, source_box):
                             facts.append(f"in_area({area.area_id},{person_id})")
                             if area.area_type == "entrance_zone":
-                                facts.append(f"person_at_door({person_id})")
+                                facts.append(f"person_at_entrance({person_id},{area.area_id})")
                 record_face_covering(
                     person_id,
                     person_face_covering_class,
@@ -710,15 +712,10 @@ class Perception:
                 (box_xyxy for tracked_id, box_xyxy in person_boxes if tracked_id == person_id),
                 None,
             )
-            if person_box is not None:
-                for area in active_areas:
-                    if area.area_type == "entrance_zone" and box_overlaps_area(area.polygon, person_box):
-                        facts.append(f"covered_face_at_door({person_id})")
-
         for person_id, person_box in person_boxes:
             for area in active_areas:
                 if area.area_type == "entrance_zone" and box_overlaps_area(area.polygon, person_box):
-                    facts.append(f"person_at_door({person_id})")
+                    facts.append(f"person_at_entrance({person_id},{area.area_id})")
 
         for person_id, person_box in person_boxes:
             for tool_id, tool_box in tool_boxes:
@@ -942,31 +939,7 @@ class Perception:
         covering_xyxy: list[float],
         person_boxes: list[tuple[int, list[float]]],
     ) -> int | None:
-        covering_center_x = (covering_xyxy[0] + covering_xyxy[2]) / 2.0
-        covering_center_y = (covering_xyxy[1] + covering_xyxy[3]) / 2.0
-        matches: list[tuple[float, int]] = []
-
-        for person_id, person_xyxy in person_boxes:
-            person_x1, person_y1, person_x2, person_y2 = person_xyxy
-            person_width = max(person_x2 - person_x1, 1.0)
-            person_height = max(person_y2 - person_y1, 1.0)
-            head_x1 = person_x1 - 0.1 * person_width
-            head_x2 = person_x2 + 0.1 * person_width
-            head_y1 = person_y1 - 0.05 * person_height
-            head_y2 = person_y1 + 0.4 * person_height
-            if (
-                head_x1 <= covering_center_x <= head_x2
-                and head_y1 <= covering_center_y <= head_y2
-            ):
-                normalized_x = (
-                    covering_center_x - (person_x1 + person_x2) / 2.0
-                ) / person_width
-                normalized_y = (
-                    covering_center_y - (person_y1 + 0.2 * person_height)
-                ) / person_height
-                matches.append((normalized_x**2 + normalized_y**2, person_id))
-
-        return min(matches)[1] if matches else None
+        return associate_face_covering(covering_xyxy, person_boxes)
 
     def _capture_raw_detection_candidates(self, predictor: object) -> None:
         candidates: list[tuple[list[float], int, float]] = []
@@ -1536,6 +1509,7 @@ class Perception:
         self,
         confirmed_frames: dict[str, set[int]],
         potential_frames: dict[str, set[int]],
+        _thief_frames: dict[str, set[int]] | None = None,
     ) -> Path | None:
         """Render the annotated video once reasoning is complete.
 
