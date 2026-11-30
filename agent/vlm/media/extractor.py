@@ -40,6 +40,8 @@ class ClipExtractor:
         end_frame_id = max(start_frame_id, end_frame_id)
         capture.set(cv2.CAP_PROP_POS_FRAMES, start_frame_id)
         target_count = max(1, end_frame_id - start_frame_id + 1)
+        # Campionamento regolare sull'intervallo inclusivo, senza superare
+        # il numero massimo di frame inviati al classificatore.
         stride = max(1, math.ceil(target_count / self._max_frames_per_clip))
 
         frame_index = start_frame_id

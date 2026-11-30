@@ -12,6 +12,8 @@ weapon_class(Class) :- firearm_class(Class).
 #temp thief_evidence(PersonID) :- person_with_suspicious_tool_and_face_covering(PersonID).
 #temp thief_evidence(PersonID) :- person_with_weapon(PersonID).
 
+% Memorizza l'identificativo anche nei frame in cui non viene rilevato;
+% l'anomalia precedente riappare solo quando la persona è nuovamente presente.
 known_thief(PersonID) :- thief_evidence(PersonID).
 known_thief(PersonID) :- known_thief(PersonID) at least 1 in {1}.
 #temp previously_identified_thief(PersonID) :- known_thief(PersonID) at least 1 in {1}, object(PersonID, person, _, _).

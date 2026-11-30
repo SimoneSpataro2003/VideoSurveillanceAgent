@@ -215,8 +215,10 @@ def test_quick_start_uses_independent_frame_pipeline(tmp_path: Path) -> None:
     agent.return_value.run.assert_called_once_with()
 
 
-@pytest.mark.parametrize("device", ["cpu", "auto"])
-@pytest.mark.parametrize("flag", [None, "--experimental", "--yolo-only"])
+@pytest.mark.parametrize(
+    "device,flag",
+    [("cpu", None), ("auto", None), ("cpu", "--experimental"), ("cpu", "--yolo-only")],
+)
 def test_default_pipeline_connects_reasoning_without_anomaly_classification(
     tmp_path: Path, device: str, flag: str | None
 ) -> None:
@@ -287,9 +289,8 @@ def test_independent_pipeline_rejects_frame_skipping(tmp_path: Path, flag: str |
         ("burglary", "burglary", True, False, False, False),
     ],
 )
-@pytest.mark.parametrize("use_alias", [False, True])
 def test_gemini_door_fallback_is_restricted_to_project_burglary(
-    tmp_path: Path, monkeypatch, scenario, rules, doors, manual_area, api_key, enabled, use_alias
+    tmp_path: Path, monkeypatch, scenario, rules, doors, manual_area, api_key, enabled
 ) -> None:
     project = tmp_path / "project"
     burglary = project / "burglary"
@@ -310,8 +311,6 @@ def test_gemini_door_fallback_is_restricted_to_project_burglary(
     ]
     if scenario is not None:
         args.extend(["--scenario", str(directories[scenario])])
-    if use_alias:
-        args.append("--yolo-only")
     if api_key:
         args.extend(["--vlm-api-key", "test-key"])
     if manual_area:

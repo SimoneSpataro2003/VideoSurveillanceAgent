@@ -297,6 +297,8 @@ def register_candidate_event(
         return
 
     existing_priority, existing_event = existing
+    # La sorgente più autorevole prevale; i campi mancanti possono comunque
+    # essere completati dalle altre righe che descrivono lo stesso candidato.
     if source_priority >= existing_priority:
         merged = merge_candidate_events(event, existing_event)
         merged_priority = source_priority
@@ -339,7 +341,7 @@ def register_anomaly_event(
     anomaly_records[key] = replace(existing, answer_frame_ids=merged_frame_ids)
 
 
-# Snapshot selection
+# Selezione delle istantanee pertinenti all'evento.
 def select_snapshots_for_event(
     event: CandidateEvent | AnomalyEvent,
     snapshots: list[PerceptionSnapshot],
@@ -364,6 +366,8 @@ def select_snapshots_for_event(
             viewer_window=viewer_window,
         )
 
+    # Se mancano fatti di percezione nell'intervallo, prova il frame in cui
+    # il ragionatore ha emesso l'anomalia, senza attribuirgli un altro oggetto.
     fallback_snapshots = collect_answer_snapshots_for_anomaly(event, answer_snapshots or [])
     return SnapshotSelection(
         snapshots=fallback_snapshots,
@@ -413,7 +417,7 @@ def collect_answer_snapshots_for_anomaly(
     return [snapshot]
 
 
-# Frame annotation
+# Annotazione del frame.
 def draw_event_frame(
     frame,
     snapshot: PerceptionSnapshot,

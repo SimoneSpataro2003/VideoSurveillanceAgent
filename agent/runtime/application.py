@@ -72,6 +72,8 @@ class Agent:
 
                 if self._next_result_frame is None:
                     self._next_result_frame = frame.frame_id
+                # La percezione fornisce frame_id e fatti; il reasoner li invia
+                # a DP-SR e restituisce i risultati disponibili in quel momento.
                 for result in self.reasoner.reason(frame):
                     self._receive_reasoning_result(result)
 
@@ -140,6 +142,8 @@ class Agent:
         for kind, event in sorted(
             events, key=lambda item: (item[1].start_frame_id, item[0] != "candidate")
         ):
+            # Gli intervalli di output sono raggruppati per categoria e tipo,
+            # non per persona; le mappe dei frame conservano invece gli ID.
             self._record_event((kind, event.type), event)
         if result.frame_id is not None:
             for key, event in list(self._events.items()):
@@ -147,14 +151,17 @@ class Agent:
                     self._close_event(key)
 
     def _receive_reasoning_result(self, result: ReasoningResult) -> None:
-        if result.frame_id is None:
+        frame_id = result.frame_id
+        if frame_id is None:
             self._handle_reasoning_result(result)
             return
-        if self._next_result_frame is None or result.frame_id < self._next_result_frame:
-            raise ValueError(f"Unexpected DP-SR result for frame {result.frame_id}")
-        if result.frame_id in self._pending_results:
-            raise ValueError(f"Duplicate DP-SR result for frame {result.frame_id}")
-        self._pending_results[result.frame_id] = result
+        if self._next_result_frame is None or frame_id < self._next_result_frame:
+            raise ValueError(f"Unexpected DP-SR result for frame {frame_id}")
+        if frame_id in self._pending_results:
+            raise ValueError(f"Duplicate DP-SR result for frame {frame_id}")
+        self._pending_results[frame_id] = result
+        # DP-SR può rispondere fuori ordine: gli eventi vanno elaborati
+        # nell'ordine dei frame, altrimenti le pause temporali risultano errate.
         while self._next_result_frame is not None and self._next_result_frame in self._pending_results:
             frame_id = self._next_result_frame
             self._handle_reasoning_result(self._pending_results.pop(frame_id))
@@ -167,6 +174,8 @@ class Agent:
                 self._close_event(key)
                 previous = None
             else:
+                # Conserva anche un inizio retroattivo restituito dalle regole
+                # e raccoglie i motivi osservati nell'intero intervallo.
                 event = replace(
                     previous,
                     id=event.id if event.start_frame_id < previous.start_frame_id else previous.id,

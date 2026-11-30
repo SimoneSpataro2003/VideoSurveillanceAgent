@@ -24,6 +24,8 @@
 
 % La postura sospetta o sconosciuta avvia o continua la sequenza alla porta.
 % Conserva l'inizio più precoce e l'ultima osservazione utile per ogni persona.
+% Una lacuna più breve di Gap mantiene la sequenza, ma la conferma richiede
+% una nuova evidenza e conta il tempo trascorso dall'inizio, incluse le lacune.
 #temp previous_posture_sequence(P, Start, Last) :- posture_sequence(P, Start, Last) at least 1 in {1}.
 #temp earliest_posture_start(P, Start) :- previous_posture_sequence(P, _, _), Start = #min { S : previous_posture_sequence(P, S, _) }.
 #temp posture_evidence_at_door(P) :- suspicious_posture_at_door(P).
@@ -57,6 +59,7 @@ known_thief(P) :- known_thief(P) at least 1 in {1}.
 #temp thief(P) :- previously_identified_thief(P).
 
 % Anomalie:
+% Per le evidenze prolungate l'inizio è retroattivo; gli altri casi usano @now.
 #temp anomaly(P, thief, Start, @now) :- prolonged_posture_at_door(P), posture_sequence(P, Start, _).
 #temp anomaly(P, thief, Start, @now) :- prolonged_face_covering_at_door(P), face_sequence(P, Start, _).
 #temp anomaly(P, thief, @now) :- person_with_tool_at_door(P).

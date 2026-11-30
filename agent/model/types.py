@@ -272,18 +272,16 @@ def _fact_args(fact_string: str) -> tuple[str, ...]:
 
     inner = fact_string[opening_parenthesis + 1 : closing_parenthesis]
 
-    return tuple(
-        part.strip()
-        for part in next(
-            csv.reader(
-                [inner],
-                delimiter=",",
-                quotechar='"',
-                escapechar="\\",
-                skipinitialspace=True,
-            )
+    arguments = next(
+        csv.reader(
+            [inner],
+            delimiter=",",
+            quotechar='"',
+            escapechar="\\",
+            skipinitialspace=True,
         )
     )
+    return tuple(part.strip() for part in arguments)
 
 
 def _frame_range(start: str, end: str | None = None) -> tuple[int, int]:

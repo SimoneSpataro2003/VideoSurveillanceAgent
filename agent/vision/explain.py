@@ -61,6 +61,8 @@ class LimeDetectionExplainer:
             scores = []
             for result in results:
                 best = 0.0
+                # LIME spiega la stessa classe e posizione della rilevazione
+                # originale, non un'altra rilevazione più sicura nello stesso frame.
                 if result.boxes is not None:
                     for coords, cls, confidence in zip(
                         result.boxes.xyxy.cpu().tolist(),

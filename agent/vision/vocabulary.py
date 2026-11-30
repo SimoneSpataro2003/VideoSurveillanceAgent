@@ -82,6 +82,8 @@ class ScenarioVocabulary:
             raise ValueError("face_covering_person_prompts must contain [text, class] pairs")
         prolonged_posture_frames = config.get("prolonged_posture_frames", 300)
         posture_gap_frames = config.get("posture_gap_frames", 30)
+        # Le vecchie configurazioni senza soglie del volto ereditano quelle
+        # della postura, mantenendo il comportamento precedente.
         prolonged_face_covering_frames = config.get(
             "prolonged_face_covering_frames", prolonged_posture_frames
         )

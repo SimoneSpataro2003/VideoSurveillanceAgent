@@ -82,6 +82,8 @@ class DpSrReasoner:
             if self._require_frame_results:
                 self._pending_frame_ids.add(frame.frame_id)
             connection.sendall((payload + "\n").encode("utf-8"))
+            # L'invio non attende la risposta: un risultato può arrivare
+            # durante un invio successivo oppure nel drain finale.
             return self._read_results(read_timeout_s=0.0)
         except OSError as exc:
             socket_context = self._describe_socket(connection)
@@ -108,6 +110,7 @@ class DpSrReasoner:
                 if not new_results:
                     continue
                 results.extend(new_results)
+                # Il timeout misura l'inattività, non il tempo totale di drain.
                 idle_deadline = time.monotonic() + max_idle_wait_s
         except OSError as exc:
             raise self._translate_transport_error(exc) from exc

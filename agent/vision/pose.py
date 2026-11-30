@@ -82,6 +82,7 @@ class PoseAnalyzer:
         if torso_length < PoseAnalyzer.MIN_TORSO_LENGTH:
             return None
 
+        # Le distanze sono rapportate al busto per adattarsi alla scala della persona.
         x1, y1, x2, y2 = firearm_xyxy
         matches = []
         arm_angles = []
@@ -91,6 +92,7 @@ class PoseAnalyzer:
             arm_length = float(np.linalg.norm(arm))
             perpendicular = None
             if arm_length >= torso_length * 0.2:
+                # Il prodotto scalare misura lo scostamento dalla perpendicolare.
                 projection = abs(float(np.dot(arm, torso)))
                 limit = (
                     math.sin(math.radians(PoseAnalyzer.ARM_PERPENDICULAR_TOLERANCE_DEGREES))
@@ -129,6 +131,7 @@ class PoseAnalyzer:
         if torso_length < PoseAnalyzer.MIN_TORSO_LENGTH:
             return "unknown"
 
+        # L'angolo è calcolato nella proiezione 2D, rispetto alla verticale.
         tilt = float(
             np.degrees(np.arctan2(abs(shoulders[0] - hips[0]), hips[1] - shoulders[1]))
         )
@@ -153,6 +156,8 @@ class PoseAnalyzer:
         keypoints_conf: np.ndarray | None,
         door_xyxy: tuple[float, float, float, float] | list[float],
     ) -> bool:
+        # La posa suggerisce un calcio solo come euristica: un singolo frame
+        # non dimostra né movimento né contatto con la porta.
         for hip_index, knee_index, ankle_index in (
             (11, 13, 15),
             (12, 14, 16),

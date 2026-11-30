@@ -55,6 +55,8 @@ class VisualReasoner:
         self._failed_candidates = 0
 
         self._classifier = classifier
+        # I worker possono estrarre clip in parallelo, ma condividono il
+        # classificatore: la chiamata al backend è serializzata.
         self._classifier_lock = threading.Lock()
 
         self._threads = [
@@ -135,6 +137,7 @@ class VisualReasoner:
             self._accepting_tasks = False
 
         for _ in self._threads:
+            # Una sentinella per worker permette di terminare dopo la coda.
             self._task_queue.put_nowait(None)
 
         for thread in self._threads:

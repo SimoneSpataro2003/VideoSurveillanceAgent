@@ -186,6 +186,8 @@ class ExperimentalPerception:
         if self._gemini_areas is not None:
             self._log_area_mode("gemini", "Areas mode: door detected by Gemini fallback.")
             return self._gemini_areas
+        # Il fallback viene tentato una sola volta e la sua area è riutilizzata;
+        # una porta rilevata da YOLO nei frame successivi ha comunque priorità.
         factory = self._door_locator_factory
         self._door_locator_factory = None
         if factory is None:
@@ -260,11 +262,13 @@ class ExperimentalPerception:
             ):
                 if confidence >= self._vocabulary.firearm_min_confidence:
                     selected.append(index)
-            elif confidence > (
-                self._vocabulary.face_covering_min_confidence
-                if name in self._vocabulary.face_coverings
-                else self._DETECTION_MIN_CONFIDENCE
-            ):
+                continue
+
+            if name in self._vocabulary.face_coverings:
+                minimum_confidence = self._vocabulary.face_covering_min_confidence
+            else:
+                minimum_confidence = self._DETECTION_MIN_CONFIDENCE
+            if confidence > minimum_confidence:
                 selected.append(index)
         if self._vocabulary.firearms_only:
             kept: list[int] = []
@@ -287,6 +291,8 @@ class ExperimentalPerception:
             if (name == "person" or self._vocabulary.face_covering_for_person_prompt(name) is not None)
             and confidences[i] >= self._person_tracker.args.track_high_thresh
         ]
+        # ByteTrack riceve solo persone; gli indici restituiti si riferiscono
+        # a questa lista filtrata, non a tutte le rilevazioni YOLO.
         rows = np.asarray([
             [*xyxys[i], confidences[i], classes[i]] for i in person_indices
         ], dtype=np.float32).reshape(-1, 6)
@@ -314,15 +320,22 @@ class ExperimentalPerception:
                 person_identifier = self._new_person_id()
             self._person_track_ids[tracker_id] = (person_identifier, self._next_frame)
             tracked_indices[index] = person_identifier
-        person_ids = {person_indices[index]: identifier for index, identifier in tracked_indices.items()}
+        person_ids = {
+            person_indices[index]: identifier
+            for index, identifier in tracked_indices.items()
+        }
 
         detections = []
         for index, (xyxy, name, confidence) in enumerate(zip(xyxys, names, confidences)):
-            is_person = name == "person" or self._vocabulary.face_covering_for_person_prompt(name) is not None
+            is_person = (
+                name == "person"
+                or self._vocabulary.face_covering_for_person_prompt(name) is not None
+            )
             identifier: int | str
             if is_person:
                 person_id = person_ids.get(index)
                 if person_id is None:
+                    # Una rilevazione non confermata non eredita un ID stabile.
                     person_id = self._new_person_id()
                 identifier = person_id
                 if index not in person_ids and not self._untracked_person_warned:
@@ -335,9 +348,14 @@ class ExperimentalPerception:
             else:
                 identifier = f"object_{self._next_object_id}"
                 self._next_object_id += 1
-            detections.append(_Detection(
-                identifier, name, float(confidence), tuple(float(value) for value in xyxy)
-            ))
+            detections.append(
+                _Detection(
+                    identifier,
+                    name,
+                    float(confidence),
+                    tuple(float(value) for value in xyxy),
+                )
+            )
 
         person_boxes = self._person_boxes(detections)
         for index, detection in enumerate(detections):
@@ -415,7 +433,10 @@ class ExperimentalPerception:
                 if boxes_intersect(person_box, tool_box):
                     facts.append(f"person_tool_overlap({person_id},{tool_id})")
                     for area in entrance_areas:
-                        if box_overlaps_area(area.polygon, person_box) and box_overlaps_area(area.polygon, tool_box):
+                        if (
+                            box_overlaps_area(area.polygon, person_box)
+                            and box_overlaps_area(area.polygon, tool_box)
+                        ):
                             facts.append(f"tool_at_entrance({tool_id},{area.area_id})")
                             facts.append(f"person_with_tool_at_door({person_id})")
         for face_id, face_class, face_box in face_detections:
@@ -444,6 +465,7 @@ class ExperimentalPerception:
         if keypoints is None and boxes is not None and len(boxes) > 0:
             raise RuntimeError("YOLO-Pose returned boxes without keypoints")
         if keypoints is None or len(keypoints) == 0:
+            # L'assenza di posa è distinta da una postura osservata come normale.
             return [
                 f"has_posture({person_id},unknown)"
                 for person_id, person_box in person_detections
@@ -538,6 +560,8 @@ class ExperimentalPerception:
             ]
             association = None
             if len(overlapping) == 1 and confidences is not None:
+                # Conferma l'associazione solo se arma, persona e posa sono
+                # univoche; nei casi ambigui resta un candidato non risolto.
                 person_id, person_box = overlapping[0]
                 matching_poses = [
                     index for index, pose_points in enumerate(points)
@@ -585,6 +609,8 @@ class ExperimentalPerception:
             maximum = max(values)
             if maximum > 4000:
                 raise ValueError("ASP geometry supports coordinates up to 4000 pixels")
+            # Raddoppia le coordinate quando possibile per conservare i mezzi
+            # pixel restando nel limite intero usato dalla geometria ASP.
             self._scale = 2 if maximum <= 2000 else 1
             self._frame_size = (frame.shape[1], frame.shape[0])
             self._logger.warning(
@@ -612,6 +638,7 @@ class ExperimentalPerception:
         )[0]
         detections = self._extract_detections(world_result)
         areas = self._select_areas(frame, detections)
+        # I fatti geometrici e di posa passano al ragionatore tramite PerceptionFrame.
         facts = ["untracked_frame", f"coordinate_scale({self._scale})"]
         facts.extend(self._area_facts(areas))
         facts.extend(self._detection_facts(detections, areas))
@@ -624,6 +651,8 @@ class ExperimentalPerception:
             and sum(boxes_intersect(person_box, detection.xyxy) for _, person_box in person_boxes) == 1
         ]
         if unresolved:
+            # Riprova la posa a risoluzione maggiore solo per armi associate
+            # a una sola persona ma prive di una relazione affidabile col braccio.
             fallback_pose = self._pose.predict(
                 frame, conf=0.25, device=self._device, verbose=False,
                 imgsz=self._FIREARMS_FALLBACK_POSE_SIZE,
@@ -707,6 +736,8 @@ class ExperimentalPerception:
     ) -> Path:
         if self._writer is None:
             raise RuntimeError("No frames were processed")
+        # Il video intermedio contiene gli scheletri; i colori definitivi
+        # richiedono i risultati DP-SR e vengono aggiunti in un secondo passaggio.
         self._writer.release()
         self._writer = None
         capture = cv2.VideoCapture(str(self._pose_video))

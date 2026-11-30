@@ -12,6 +12,7 @@ class _SourceSocket:
             socket.SOCK_STREAM,
         )
         self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # La porta 0 chiede al sistema una porta libera da comunicare a DP-SR.
         self._listener.bind((hostname, 0))
         self._listener.listen(1)
         self._connection: socket.socket | None = None

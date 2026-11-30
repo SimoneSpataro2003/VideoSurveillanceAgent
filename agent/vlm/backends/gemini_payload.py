@@ -123,10 +123,12 @@ def parse_gemini_door_location(
             f"Gemini door-location bbox is inverted: {coordinates}"
         )
 
+    # Una piccola uscita dai bordi è tollerata e riportata nel frame;
+    # inversioni o scostamenti maggiori sono errori espliciti.
     xmin, ymin, xmax, ymax = (
         min(1.0, max(0.0, coordinate)) for coordinate in coordinates
     )
-    # A box lying entirely on the frame edge (e.g. 1,1,1,1) carries no information.
+    # Un box ridotto a un bordo non contiene un'area utilizzabile.
     if xmin >= xmax or ymin >= ymax:
         return None
 

@@ -243,21 +243,6 @@ def test_lime_runs_after_scan_and_drain_for_closed_and_final_events(tmp_path: Pa
     assert sum(message.startswith("unknown detected:") for message in logger.live_output) == 1
 
 
-def test_potential_anomaly_does_not_prevent_later_confirmed_frame(tmp_path: Path) -> None:
-    agent, perception, _ = build_agent(
-        frames=[PerceptionFrame(0, ()), PerceptionFrame(1, ())],
-        results=[
-            ReasoningResult((), (CandidateAnomaly("1", 0, 0, "Possible", "test"),)),
-            ReasoningResult((Anomaly("1", 1, 1, "test"),), ()),
-        ],
-        output_dir=tmp_path,
-    )
-    agent.run()
-    assert perception.explanation_requests == [
-        (1, str(tmp_path / "lime" / "example_frame_1_anomaly_1.png")),
-    ]
-
-
 def test_candidate_and_confirmed_in_same_result_explain_earliest_confirmed(
     tmp_path: Path,
 ) -> None:
@@ -278,18 +263,30 @@ def test_candidate_and_confirmed_in_same_result_explain_earliest_confirmed(
     ]
 
 
-def test_confirmed_anomaly_does_not_prevent_later_potential_frame(tmp_path: Path) -> None:
+@pytest.mark.parametrize("confirmed_first", [False, True])
+def test_candidate_and_confirmation_are_independent(
+    tmp_path: Path, confirmed_first: bool
+) -> None:
+    confirmed_frame = 0 if confirmed_first else 1
+    candidate_frame = 1 - confirmed_frame
+    confirmed = ReasoningResult(
+        (Anomaly("1", confirmed_frame, confirmed_frame, "test"),), ()
+    )
+    candidate = ReasoningResult(
+        (), (CandidateAnomaly("1", candidate_frame, candidate_frame, "Possible", "test"),)
+    )
+    results = [confirmed, candidate] if confirmed_first else [candidate, confirmed]
     agent, perception, _ = build_agent(
         frames=[PerceptionFrame(0, ()), PerceptionFrame(1, ())],
-        results=[
-            ReasoningResult((Anomaly("1", 0, 0, "test"),), ()),
-            ReasoningResult((), (CandidateAnomaly("1", 1, 1, "Possible", "test"),)),
-        ],
+        results=results,
         output_dir=tmp_path,
     )
     agent.run()
     assert perception.explanation_requests == [
-        (0, str(tmp_path / "lime" / "example_frame_0_anomaly_1.png")),
+        (
+            confirmed_frame,
+            str(tmp_path / "lime" / f"example_frame_{confirmed_frame}_anomaly_1.png"),
+        ),
     ]
 
 

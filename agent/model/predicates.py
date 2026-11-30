@@ -41,6 +41,8 @@ def get_candidate_anomalies(line: str) -> list[CandidateAnomaly]:
 def _candidate_anomalies(facts: list[str]) -> list[CandidateAnomaly]:
     descriptions: dict[str, str] = {}
     reasons = _event_reasons(facts, "candidate_reason")
+    # Le descrizioni possono essere separate dai candidati nella risposta:
+    # raccoglile prima di costruire gli eventi.
     for fact in facts:
         if fact.startswith(("candidate_description(", "candidate_context(")):
             args = _fact_args(fact)

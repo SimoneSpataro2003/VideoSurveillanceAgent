@@ -331,7 +331,8 @@ class Perception:
             confidences = [confidences[i] for i in kept]
             raw_entity_ids = [raw_entity_ids[i] for i in kept]
         matched_entity_ids: set[int] = set()
-        # Larger person boxes claim their IDs first so partial fragments cannot steal them.
+        # Assegna prima gli ID ai box più grandi, evitando che un frammento
+        # della stessa persona ne acquisisca la traccia.
         assignment_order = sorted(
             range(len(xyxy_list)),
             key=lambda index: (
@@ -588,6 +589,8 @@ class Perception:
             if person_id is not None:
                 record_face_covering(person_id, class_name, confidence)
 
+        # Recupera candidati grezzi utili per strumenti o persone con volto
+        # coperto, evitando di aggiungere copie delle rilevazioni già presenti.
         for raw_xyxy, class_id, confidence in raw_detection_candidates:
             class_name = sanitize_atom(self._resolve_class_name(class_id))
             person_face_covering_class = self._face_covering_class_for_person_prompt(
@@ -780,6 +783,8 @@ class Perception:
         top = cls._count_leading_true(dark_rows)
         bottom = cls._count_leading_true(dark_rows[::-1])
 
+        # Rimuovi i bordi scuri solo se presenti su entrambi i lati opposti,
+        # per non ritagliare un singolo bordo scuro della scena.
         if not cls._is_letterbox_pair(left, right, width):
             left = right = 0
         if not cls._is_letterbox_pair(top, bottom, height):
@@ -809,6 +814,7 @@ class Perception:
             interpolation=interpolation,
         )
 
+        # Offset e fattori inversi permettono di riportare i box sul frame originale.
         return inference_frame, (
             left,
             top,
@@ -1149,8 +1155,8 @@ class Perception:
             class_group,
             str(int(raw_id)),
         ) if raw_id is not None else None
-        # Raw tracker IDs churn for crouched/occluded people, so persons are
-        # re-identified geometrically instead of through the tracker mapping.
+        # Per le persone il tracker può cambiare ID con occlusioni o posture
+        # accovacciate: il riaggancio usa la geometria anziché la mappa del tracker.
         if entity_id is None and tracker_key is not None and class_group != "person":
             mapped_entity = self._tracker_entity_ids.get(tracker_key)
             if mapped_entity is not None and mapped_entity[0] not in matched_entity_ids:
@@ -1214,6 +1220,8 @@ class Perception:
                 )
                 if class_group == "person" and smaller / larger < self._PERSON_MIN_AREA_RATIO:
                     continue
+                # La contenibilità aiuta quando un box cambia dimensione;
+                # il rapporto minimo di area limita gli abbinamenti con frammenti.
                 if (
                     overlap >= 0.15
                     or distance <= max_distance
@@ -1462,6 +1470,8 @@ class Perception:
     def _interpolate_firearm_boxes(
         self, confirmed_frames: dict[str, set[int]]
     ) -> dict[int, list[tuple[list[float], float, float, int]]]:
+        # Interpolazione solo per il video annotato, tra rilevazioni confermate
+        # vicine e sovrapposte: non aggiunge fatti alla percezione o a DP-SR.
         max_gap = int(self._fps * 0.2)
         previous: dict[int, tuple[int, list[float]]] = {}
         estimated: dict[int, list[tuple[list[float], float, float, int]]] = {}
