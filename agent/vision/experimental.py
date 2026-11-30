@@ -432,13 +432,6 @@ class ExperimentalPerception:
             for tool_id, tool_box in tool_boxes:
                 if boxes_intersect(person_box, tool_box):
                     facts.append(f"person_tool_overlap({person_id},{tool_id})")
-                    for area in entrance_areas:
-                        if (
-                            box_overlaps_area(area.polygon, person_box)
-                            and box_overlaps_area(area.polygon, tool_box)
-                        ):
-                            facts.append(f"tool_at_entrance({tool_id},{area.area_id})")
-                            facts.append(f"person_with_tool_at_door({person_id})")
         for face_id, face_class, face_box in face_detections:
             person_id = associate_face_covering(face_box, person_boxes)
             face_identifier = f"face_{person_id}" if person_id is not None else face_id

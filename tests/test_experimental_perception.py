@@ -155,8 +155,8 @@ def test_guns_uses_person_and_holding_arm_in_perception(tmp_path: Path, both_arm
         logger.close()
     anomalies = [anomaly for output in outputs for anomaly in output.anomalies]
     reason = (
-        "both_arms_perpendicular_to_torso" if both_arms
-        else "firearm_held_perpendicular_to_torso"
+        "both_arms_perpendicular" if both_arms
+        else "firearm_arm_perpendicular"
     )
     assert [(a.id, a.type, a.reasons) for a in anomalies] == [("object_1", "aiming", (reason,))]
     assert not [candidate for output in outputs for candidate in output.candidate_anomalies]
@@ -859,7 +859,7 @@ def test_agent_colors_face_only_for_confirmed_thief(tmp_path: Path) -> None:
     reasoner.reason.return_value = []
     reasoner.drain.return_value = [
         ReasoningResult(
-            (Anomaly("1", 0, 0, "thief", ("prolonged_posture_at_door",)),),
+            (Anomaly("1", 0, 0, "thief", ("prolonged_posture",)),),
             (),
         ),
         ReasoningResult(
@@ -899,6 +899,7 @@ def test_track_assignment_rejects_unknown_or_conflicting_detections(tmp_path: Pa
 
 def test_experimental_facts_drive_real_dpsr_anomalies(tmp_path: Path) -> None:
     perception, _, _ = create_perception(tmp_path)
+    perception._vocabulary = replace(perception._vocabulary, prolonged_face_covering_frames=1)
     log = tmp_path / "agent.log"
     logger = EventLogger(str(log))
     rules = Path(__file__).resolve().parents[1] / "docs/examples/burglary/rules.lp"
@@ -918,9 +919,9 @@ def test_experimental_facts_drive_real_dpsr_anomalies(tmp_path: Path) -> None:
         reasoner.close()
         logger.close()
     text = log.read_text()
-    assert "anomaly(1,thief,0)" in text
-    assert "anomaly(1,thief,1)" in text
-    assert "[anomaly] thief detected: 0.0s (frame 0) - 0.1s (frame 1) | reasons: person_with_tool_at_door" in text
+    assert "anomaly(1,thief,0,0)" in text
+    assert "anomaly(1,thief,0,1)" in text
+    assert "[anomaly] thief detected: 0.0s (frame 0) - 0.1s (frame 1) | reasons: prolonged_face_covering" in text
     assert "[potential-anomaly]" not in text
     assert not (tmp_path / "frames").exists()
     assert (tmp_path / "output.mp4").is_file()
@@ -959,12 +960,12 @@ def test_face_covering_facts_drive_real_dpsr_sequence(tmp_path: Path) -> None:
     events = [anomaly for result in results_by_frame for anomaly in result.anomalies if anomaly.type == "thief"]
     assert any(
         (event.id, event.start_frame_id, event.end_frame_id, event.reasons)
-        == ("1", 0, 2, ("prolonged_face_covering_at_door",))
+        == ("1", 0, 2, ("prolonged_face_covering",))
         for event in events
     )
     assert any(
         (event.id, event.start_frame_id, event.end_frame_id, event.reasons)
-        == ("1", 3, 3, ("previously_identified_thief",))
+        == ("1", 3, 3, ("known_thief",))
         for event in events
     )
 
@@ -1012,6 +1013,7 @@ def test_agent_colors_face_red_after_real_dpsr_confirmation(tmp_path: Path) -> N
 
 def test_thief_stays_red_when_next_frame_has_no_evidence(tmp_path: Path) -> None:
     perception, world, _ = create_perception(tmp_path)
+    perception._vocabulary = replace(perception._vocabulary, prolonged_face_covering_frames=1)
     first_world, _ = results()
     second_world, _ = results()
     second_world.boxes.xyxy = second_world.boxes.xyxy[[0, 3]]
@@ -1038,7 +1040,7 @@ def test_thief_stays_red_when_next_frame_has_no_evidence(tmp_path: Path) -> None
 
     text = (tmp_path / "agent.log").read_text()
     assert "anomaly(1,thief,1)" in text
-    assert "previously_identified_thief" in text
+    assert "anomaly_reason(1,thief,known_thief)" in text
     capture = cv2.VideoCapture(str(tmp_path / "output.mp4"))
     try:
         assert capture.read()[0]

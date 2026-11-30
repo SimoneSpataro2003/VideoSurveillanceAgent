@@ -254,9 +254,14 @@ class Perception:
             firearm_min_confidence,
             generic_firearm_min_confidence,
         ) = self._confidence_thresholds_for_size(inference_size)
+        inference_confidence = min(firearm_min_confidence, generic_firearm_min_confidence)
+        configured_firearm_confidence = self._vocabulary.firearm_min_confidence
+        if self._vocabulary.firearms and configured_firearm_confidence is not None:
+            # YOLO deve poter rilevare anche le armi vicine alla soglia configurata.
+            inference_confidence = min(inference_confidence, configured_firearm_confidence)
         result = self._model.track(
             inference_frame,
-            conf=min(firearm_min_confidence, generic_firearm_min_confidence),
+            conf=inference_confidence,
             imgsz=inference_size,
             iou=0.45,
             device=self._yolo_device,
@@ -302,8 +307,6 @@ class Perception:
             >= self._confidence_threshold_for_class(
                 self._resolve_class_name(int(class_id)),
                 detection_min_confidence=detection_min_confidence,
-                firearm_min_confidence=firearm_min_confidence,
-                generic_firearm_min_confidence=generic_firearm_min_confidence,
             )
         ]
         xyxy_list = [
@@ -605,8 +608,6 @@ class Perception:
             required_confidence = self._confidence_threshold_for_class(
                 class_name,
                 detection_min_confidence=detection_min_confidence,
-                firearm_min_confidence=firearm_min_confidence,
-                generic_firearm_min_confidence=generic_firearm_min_confidence,
             )
             if confidence < required_confidence:
                 continue
@@ -728,14 +729,6 @@ class Perception:
             for tool_id, tool_box in tool_boxes:
                 if boxes_intersect(person_box, tool_box):
                     facts.append(f"person_tool_overlap({person_id},{tool_id})")
-                    for area in active_areas:
-                        if (
-                            area.area_type == "entrance_zone"
-                            and box_overlaps_area(area.polygon, person_box)
-                            and box_overlaps_area(area.polygon, tool_box)
-                        ):
-                            facts.append(f"tool_at_entrance({tool_id},{area.area_id})")
-                            facts.append(f"person_with_tool_at_door({person_id})")
 
         self._log_detected_objects(frame_id, detected_by_class)
         self._last_active_areas = active_areas
@@ -837,20 +830,15 @@ class Perception:
         class_name: str,
         *,
         detection_min_confidence: float,
-        firearm_min_confidence: float,
-        generic_firearm_min_confidence: float,
     ) -> float:
         normalized_class = sanitize_atom(class_name)
         vocabulary = self._vocabulary
         if normalized_class == "person":
             return max(self._PERSON_MIN_CONFIDENCE, detection_min_confidence)
-        minimum_firearm_confidence = vocabulary.firearm_min_confidence
-        if minimum_firearm_confidence is None:
-            minimum_firearm_confidence = self._FIREARM_MIN_CONFIDENCE
-        if normalized_class in vocabulary.specific_firearms:
-            return max(minimum_firearm_confidence, firearm_min_confidence)
         if normalized_class in vocabulary.firearms:
-            return max(minimum_firearm_confidence, generic_firearm_min_confidence)
+            if vocabulary.firearm_min_confidence is not None:
+                return vocabulary.firearm_min_confidence
+            return self._FIREARM_MIN_CONFIDENCE
         if normalized_class in vocabulary.non_firearm_tools:
             return max(self._TOOL_MIN_CONFIDENCE, detection_min_confidence)
         if (

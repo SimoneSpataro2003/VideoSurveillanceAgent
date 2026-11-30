@@ -105,10 +105,10 @@ def test_face_covering_and_overlapping_suspicious_object_identify_persistent_thi
     )
 
     assert anomaly_frames(results, "1") >= {0, 1, 2}
-    assert "person_with_suspicious_tool_and_face_covering" in next(
+    assert "suspicious_tool_and_face_covering" in next(
         a for a in anomalies(results) if a.start_frame_id == 0
     ).reasons
-    assert "previously_identified_thief" in next(a for a in anomalies(results) if a.start_frame_id == 1).reasons
+    assert "known_thief" in next(a for a in anomalies(results) if a.start_frame_id == 1).reasons
     assert {
         (candidate.id, candidate.type)
         for candidate in candidates(results)
@@ -190,7 +190,7 @@ def test_robbery_rules_use_configured_classes(tmp_path: Path) -> None:
     assert {anomaly.id for anomaly in anomalies(results)} == {"3", "4", "6"}
     assert {candidate.id for candidate in candidates(results)} == {"6"}
     assert next(a for a in anomalies(results) if a.id == "6").reasons == (
-        "person_with_suspicious_tool_and_face_covering",
+        "suspicious_tool_and_face_covering",
     )
 
 
@@ -239,7 +239,7 @@ def test_identified_thief_persists_across_disappearance_with_untracked_frame() -
     assert anomaly_frames(results, "1") == {0, 1, 34, 35}
     assert not anomaly_frames(results, "3")
     assert next(a for a in anomalies(results) if a.start_frame_id == 34).reasons == (
-        "previously_identified_thief",
+        "known_thief",
     )
     assert next(a for a in anomalies(results) if a.start_frame_id == 35).reasons == (
         "person_with_weapon",

@@ -21,9 +21,9 @@ known_thief(PersonID) :- known_thief(PersonID) at least 1 in {1}.
 #temp thief(PersonID) :- previously_identified_thief(PersonID).
 
 #temp anomaly(PersonID, thief, @now) :- thief(PersonID).
-#temp anomaly_reason(PersonID, thief, person_with_suspicious_tool_and_face_covering) :- anomaly(PersonID, thief, @now), person_with_suspicious_tool_and_face_covering(PersonID).
+#temp anomaly_reason(PersonID, thief, suspicious_tool_and_face_covering) :- anomaly(PersonID, thief, @now), person_with_suspicious_tool_and_face_covering(PersonID).
 #temp anomaly_reason(PersonID, thief, person_with_weapon) :- anomaly(PersonID, thief, @now), person_with_weapon(PersonID).
-#temp anomaly_reason(PersonID, thief, previously_identified_thief) :- anomaly(PersonID, thief, @now), previously_identified_thief(PersonID), not thief_evidence(PersonID).
+#temp anomaly_reason(PersonID, thief, known_thief) :- anomaly(PersonID, thief, @now), previously_identified_thief(PersonID), not thief_evidence(PersonID).
 
 candidate_description(suspicious_face_covering, "Possible face covering detected").
 candidate_anomaly(PersonID, suspicious_face_covering, @now) :- object(PersonID, person, _, _), wearing_face_covering(PersonID, Class), face_covering_class(Class).

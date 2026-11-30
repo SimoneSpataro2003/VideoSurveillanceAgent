@@ -13,7 +13,7 @@ def test_vocabulary_is_read_from_perception_config(tmp_path: Path) -> None:
     config = tmp_path / "perception.json"
     config.write_text(
         '{"doors":["front_door"],"suspicious_tools":["crowbar"],"weapons":["knife"],'
-        '"firearms":["gun"],"specific_firearms":["pistol"],'
+        '"firearms":["gun","pistol"],'
         '"face_coverings":["balaclava"],'
         '"face_covering_person_prompts":[["hooded person","hood"]]}',
         encoding="utf-8",
@@ -24,7 +24,7 @@ def test_vocabulary_is_read_from_perception_config(tmp_path: Path) -> None:
     assert vocabulary.suspicious_tools == {"crowbar", "knife", "gun", "pistol"}
     assert vocabulary.weapons == {"knife"}
     assert vocabulary.non_firearm_tools == {"crowbar", "knife"}
-    assert vocabulary.specific_firearms == {"pistol"}
+    assert vocabulary.firearms == {"gun", "pistol"}
     assert vocabulary.face_covering_for_person_prompt("hooded_person") == "hood"
     assert set(vocabulary.prompts) == {
         "front door", "crowbar", "knife", "gun", "pistol", "balaclava", "hooded person",
@@ -38,8 +38,7 @@ def test_scenario_configurations_are_isolated() -> None:
     assert "ski_mask" not in burglary.face_coverings | robbery.face_coverings
 
     assert burglary.doors == {"door"}
-    assert not any("bag" in name for name in burglary.suspicious_tools)
-    assert burglary.suspicious_tools == {"wrench", "hammer", "bolt_cutter"}
+    assert not burglary.suspicious_tools
     assert burglary.face_coverings == {"mask", "face_mask", "balaclava", "hood"}
     assert burglary.face_covering_min_confidence == 0.20
     assert burglary.suspicious_postures == {"leaning_forward", "lying", "crouched"}
@@ -53,7 +52,6 @@ def test_scenario_configurations_are_isolated() -> None:
     assert robbery.firearm_min_confidence == 0.02
     assert guns.firearm_min_confidence == 0.10
     assert guns.firearms_only
-    assert not guns.specific_firearms
     assert guns.firearms == {
         "firearm",
         "gun",
@@ -116,6 +114,7 @@ def test_every_prompt_class_comes_from_the_configuration(scenario: str) -> None:
         '{"doors": "door"}',
         '{"doors": ["front door"]}',
         '{"weapons": ["not a class"]}',
+        '{"specific_firearms": ["pistol"]}',
         '{"firearm_min_confidence_percent": true}',
         '{"firearm_min_confidence_percent": null}',
         '{"firearm_min_confidence_percent": 101}',

@@ -14,7 +14,6 @@ class ScenarioVocabulary:
     detectable: frozenset[str] = frozenset()
     suspicious_tools: frozenset[str] = frozenset()
     firearms: frozenset[str] = frozenset()
-    specific_firearms: frozenset[str] = frozenset()
     firearm_min_confidence: float | None = None
     firearms_only: bool = False
     face_coverings: frozenset[str] = frozenset()
@@ -35,7 +34,7 @@ class ScenarioVocabulary:
             raise ValueError("Perception configuration must be a JSON object")
 
         class_keys = (
-            "detectable", "suspicious_tools", "weapons", "firearms", "specific_firearms",
+            "detectable", "suspicious_tools", "weapons", "firearms",
             "face_coverings", "doors", "suspicious_postures",
         )
         allowed = set(class_keys) | {
@@ -97,14 +96,12 @@ class ScenarioVocabulary:
             if type(value) is not int or value < 1:
                 raise ValueError(f"{key} must be a positive integer")
 
-        specific = classes["specific_firearms"]
-        firearms = classes["firearms"] | specific
+        firearms = classes["firearms"]
         return cls(
             detectable=classes["detectable"],
             suspicious_tools=classes["suspicious_tools"] | classes["weapons"] | firearms,
             weapons=classes["weapons"],
             firearms=firearms,
-            specific_firearms=specific,
             firearm_min_confidence=percent / 100 if percent is not None else None,
             firearms_only=firearms_only,
             face_coverings=classes["face_coverings"],

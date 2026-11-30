@@ -400,8 +400,8 @@ def test_potential_and_confirmation_are_printed_in_frame_order(
                     600,
                     "thief",
                     (
-                        "prolonged_face_covering_at_door",
-                        "prolonged_posture_at_door",
+                        "prolonged_face_covering",
+                        "prolonged_posture",
                         "unknown_posture_at_door",
                     ),
                 ),
@@ -417,7 +417,7 @@ def test_potential_and_confirmation_are_printed_in_frame_order(
         "unknown_posture detected: 4.9s (frame 146) - 4.9s (frame 146) | "
         "reasons: unknown_posture_at_door | in progress",
         "thief detected: 4.9s (frame 147) - 20.0s (frame 600) | "
-        "reasons: prolonged_face_covering_at_door, prolonged_posture_at_door, "
+        "reasons: prolonged_face_covering, prolonged_posture, "
         "unknown_posture_at_door | in progress",
     ]
 
@@ -485,7 +485,7 @@ def test_events_are_announced_immediately_and_completed_once(tmp_path: Path) -> 
 
     agent._handle_reasoning_result(
         ReasoningResult(
-            (Anomaly("1", 146, 445, "thief", ("prolonged_posture_at_door",)),),
+            (Anomaly("1", 146, 445, "thief", ("prolonged_posture",)),),
             (),
             frame_id=445,
         )
@@ -508,7 +508,7 @@ def test_events_are_announced_immediately_and_completed_once(tmp_path: Path) -> 
     agent._flush_events()
     assert logger.anomalies == [
         "thief detected: 4.9s (frame 146) - 14.9s (frame 446) | "
-        "reasons: kicking_at_door, prolonged_posture_at_door"
+        "reasons: kicking_at_door, prolonged_posture"
     ]
     agent._generate_explanations()
     assert [frame for frame, _ in perception.explanation_requests] == [146]
@@ -731,7 +731,7 @@ def test_confirmed_anomaly_reports_and_explains_first_suspicious_frame(
     agent, perception, logger = build_agent(frames=[], results=[], output_dir=tmp_path)
     agent._handle_reasoning_result(
         ReasoningResult(
-            (Anomaly("1", 146, 445, "thief", ("prolonged_posture_at_door",)),),
+            (Anomaly("1", 146, 445, "thief", ("prolonged_posture",)),),
             (),
         )
     )
@@ -740,7 +740,7 @@ def test_confirmed_anomaly_reports_and_explains_first_suspicious_frame(
 
     assert logger.live_output == [
         "thief detected: 4.9s (frame 146) - 14.8s (frame 445) | "
-        "reasons: prolonged_posture_at_door | in progress"
+        "reasons: prolonged_posture | in progress"
     ]
     assert perception.explanation_requests == [
         (146, str(tmp_path / "lime" / "example_frame_146_anomaly_1.png"))
@@ -779,7 +779,7 @@ def test_interval_collects_reasons_from_all_matching_events(tmp_path: Path) -> N
     )
     agent._handle_reasoning_result(ReasoningResult((), (), frame_id=31))
     agent._handle_reasoning_result(
-        ReasoningResult((Anomaly("3", 32, 32, "thief", ("person_with_tool_at_door",)),), ())
+        ReasoningResult((Anomaly("3", 32, 32, "thief", ("prolonged_face_covering",)),), ())
     )
     agent._flush_events()
     assert logger.anomalies == [
@@ -787,7 +787,7 @@ def test_interval_collects_reasons_from_all_matching_events(tmp_path: Path) -> N
         "kicking_at_door, suspicious_posture_at_door",
     ]
     assert ("thief detected: 1.1s (frame 32) - 1.1s (frame 32) | "
-            "reasons: person_with_tool_at_door | in progress") in logger.live_output
+            "reasons: prolonged_face_covering | in progress") in logger.live_output
     agent._generate_explanations()
     assert [frame for frame, _ in perception.explanation_requests] == [0, 32]
 

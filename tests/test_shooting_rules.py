@@ -74,7 +74,7 @@ def test_firearm_rules_require_perpendicular_holding_arm_or_report_uncertainty()
         anomaly.start_frame_id == 0 and anomaly.end_frame_id == 0
         for anomaly in anomalies
     )
-    assert all(anomaly.reasons == ("firearm_held_perpendicular_to_torso",) for anomaly in anomalies)
+    assert all(anomaly.reasons == ("firearm_arm_perpendicular",) for anomaly in anomalies)
     candidates = [
         candidate
         for result in results

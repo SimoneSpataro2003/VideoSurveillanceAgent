@@ -1,9 +1,8 @@
 {
   "firearm_min_confidence_percent": 2,
   "weapons": ["knife", "baseball_bat", "crowbar", "axe", "machete", "sword"],
-  "firearms": ["gun", "firearm"],
-  "specific_firearms": [
-    "pistol", "handgun", "revolver", "shotgun", "rifle",
+  "firearms": [
+    "gun", "firearm", "pistol", "handgun", "revolver", "shotgun", "rifle",
     "assault_rifle", "automatic_rifle", "hunting_rifle", "sniper_rifle",
     "carbine", "long_gun", "machine_gun", "submachine_gun"
   ],

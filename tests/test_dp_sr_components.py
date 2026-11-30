@@ -87,14 +87,14 @@ class SerializationTests(unittest.TestCase):
             'candidate_anomaly(1,covered_face,"Face covered",3), '
             'anomaly_reason(1,thief,kicking_at_door), '
             'anomaly_reason(1,thief,suspicious_posture_at_door), '
-            'anomaly_reason(2,thief,person_with_tool_at_door), '
+            'anomaly_reason(2,thief,prolonged_face_covering), '
             'anomaly_reason(1,other,unrelated), '
             'candidate_reason(1,covered_face,covered_face_at_door)'
         )
         self.assertEqual(
             ("kicking_at_door", "suspicious_posture_at_door"), result.anomalies[0].reasons
         )
-        self.assertEqual(("person_with_tool_at_door",), result.anomalies[1].reasons)
+        self.assertEqual(("prolonged_face_covering",), result.anomalies[1].reasons)
         self.assertEqual(("covered_face_at_door",), result.candidate_anomalies[0].reasons)
         with self.assertRaisesRegex(ValueError, "Invalid anomaly_reason"):
             parse_reasoning_result("anomaly_reason(1,thief,)")

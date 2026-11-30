@@ -87,17 +87,13 @@ def candidates(results, kind):
     return [c for r in results for c in r.candidate_anomalies if c.type == kind]
 
 
-TOOL_AT_DOOR_WITH_PERSON = DOOR + PERSON_AT_DOOR + (
-    "threat_object(2)",
-    "object(2,wrench,12,12)",
-    "object_bbox(2,15000,15000,25000,25000)",
-)
+KICK_AT_DOOR = DOOR + PERSON_AT_DOOR + ("kicking_at_door(1)",)
 
 
-def test_tool_identifies_thief_and_keeps_same_person_afterward() -> None:
+def test_kicking_identifies_thief_and_keeps_same_person_afterward() -> None:
     quiet_frame = DOOR + ("object(1,person,10,10)", "object(3,person,30,30)")
     results = run_burglary(
-        [DOOR, TOOL_AT_DOOR_WITH_PERSON, quiet_frame, DOOR, quiet_frame], 0.15
+        [DOOR, KICK_AT_DOOR, quiet_frame, DOOR, quiet_frame], 0.15
     )
 
     covered_frames = {
@@ -108,53 +104,24 @@ def test_tool_identifies_thief_and_keeps_same_person_afterward() -> None:
     }
     assert covered_frames == {1, 2, 4}
     assert [(a.start_frame_id, a.reasons) for a in anomalies(results, "thief")] == [
-        (1, ("person_with_tool_at_door",)),
-        (2, ("previously_identified_thief",)),
-        (4, ("previously_identified_thief",)),
+        (1, ("kicking_at_door",)),
+        (2, ("known_thief",)),
+        (4, ("known_thief",)),
     ]
     assert not any(a.id == "3" for a in anomalies(results, "thief"))
 
 
-def test_tool_must_be_in_both_the_person_box_and_the_door_box() -> None:
-    not_in_door = DOOR + PERSON_AT_DOOR + (
+def test_tool_does_not_identify_thief_even_if_configured_and_at_door() -> None:
+    facts = DOOR + PERSON_AT_DOOR + (
         "threat_object(2)",
         "object(2,wrench,12,12)",
-        "object_bbox(2,22000,15000,25000,18000)",
+        "object_bbox(2,15000,15000,25000,25000)",
+        "person_tool_overlap(1,2)",
+        "tool_at_entrance(2,door_roi)",
+        "person_with_tool_at_door(1)",
     )
-    not_on_person = DOOR + PERSON_AT_DOOR + (
-        "threat_object(3)",
-        "object(3,wrench,12,12)",
-        "object_bbox(3,1000,1000,5000,5000)",
-    )
-    results = run_burglary([not_in_door, not_on_person])
-
-    assert not anomalies(results, "thief")
-
-
-def test_person_and_tool_must_overlap_the_same_door() -> None:
-    facts = (
-        "untracked_frame", "area(first,entrance_zone)", "area(second,entrance_zone)",
-        "door_bbox(first,0,0,200,200)", "door_bbox(second,410,0,600,200)",
-        "object(1,person,250,100)", "person_bbox(1,100,0,400,200)",
-        "object(2,wrench,405,100)", "object_bbox(2,390,50,420,150)",
-        "threat_object(2)",
-    )
-    assert not anomalies(run_burglary([facts]), "thief")
-
-
-def test_tool_overlap_can_be_derived_from_bounding_boxes() -> None:
-    base = DOOR + PERSON_AT_DOOR + (
-        "threat_object(2)",
-        "object(2,wrench,12,12)",
-        "in_area(door_roi,2)",
-    )
-    overlap = base + ("object_bbox(2,15000,15000,25000,25000)",)
-    touching = base + ("object_bbox(2,30000,15000,40000,25000)",)
-    empty = base + ("object_bbox(2,15000,15000,15000,25000)",)
-
-    assert any(a.id == "1" for a in anomalies(run_burglary([overlap]), "thief"))
-    assert not anomalies(run_burglary([touching]), "thief")
-    assert not anomalies(run_burglary([empty]), "thief")
+    vocabulary = replace(BURGLARY_VOCABULARY, suspicious_tools=frozenset({"wrench"}))
+    assert not anomalies(run_burglary([facts], vocabulary=vocabulary), "thief")
 
 
 def test_burglary_uses_the_door_bounding_box_even_for_polygonal_areas() -> None:
@@ -165,16 +132,11 @@ def test_burglary_uses_the_door_bounding_box_even_for_polygonal_areas() -> None:
         "area_edge(door_roi,1,20000,0,0,20000)",
         "area_edge(door_roi,2,0,20000,0,0)",
     )
-    person = (
-        "object(1,person,10,10)",
-        "person_bbox(1,0,0,20000,20000)",
-        "threat_object(2)",
-        "object(2,wrench,10,10)",
-    )
-    inside = area + person + ("object_bbox(2,1000,1000,2000,2000)",)
-    outside = area + person + ("object_bbox(2,15000,15000,19000,19000)",)
-    assert anomalies(run_burglary([inside]), "thief")
-    assert anomalies(run_burglary([outside]), "thief")
+    person = ("object(1,person,10,10)", "has_posture(1,unknown)")
+    inside = area + person + ("person_bbox(1,1000,1000,2000,2000)",)
+    outside = area + person + ("person_bbox(1,15000,15000,19000,19000)",)
+    assert candidates(run_burglary([inside]), "unknown_posture")
+    assert candidates(run_burglary([outside]), "unknown_posture")
 
 
 def test_polygon_overlap_matches_positive_area_intersection() -> None:
@@ -282,7 +244,7 @@ def test_face_covering_relationship_is_derived_in_rules() -> None:
 
 
 def test_tracked_person_stays_thief_even_with_untracked_frame_fact() -> None:
-    first = ("untracked_frame", "in_area(door_roi,1)") + TOOL_AT_DOOR_WITH_PERSON
+    first = ("untracked_frame", "in_area(door_roi,1)") + KICK_AT_DOOR
     second = ("untracked_frame",) + DOOR + (
         "object(1,person,10,10)",
         "object(3,person,10,10)",
@@ -295,7 +257,7 @@ def test_tracked_person_stays_thief_even_with_untracked_frame_fact() -> None:
 
 
 def test_thief_returns_only_for_the_same_person_id_after_a_gap() -> None:
-    first = ("untracked_frame",) + TOOL_AT_DOOR_WITH_PERSON
+    first = ("untracked_frame",) + KICK_AT_DOOR
     absent = ("untracked_frame", "object(2,person,20,20)")
     wrong_class = ("untracked_frame", "object(1,car,10,10)")
     returned = ("untracked_frame", "object(1,person,10,10)", "object(2,person,20,20)")
@@ -303,8 +265,8 @@ def test_thief_returns_only_for_the_same_person_id_after_a_gap() -> None:
     events = anomalies(run_burglary([first, *([absent] * 35), wrong_class, returned],
                                    require_frame_results=True), "thief")
     assert [(event.id, event.start_frame_id, event.reasons) for event in events] == [
-        ("1", 0, ("person_with_tool_at_door",)),
-        ("1", 37, ("previously_identified_thief",)),
+        ("1", 0, ("kicking_at_door",)),
+        ("1", 37, ("known_thief",)),
     ]
 
 
@@ -381,9 +343,9 @@ def test_face_and_posture_use_independent_durations_and_gaps() -> None:
     assert {person: event.start_frame_id for person, event in first_events.items()} == {
         "1": 0, "2": 0, "3": 0, "4": 3, "5": 0, "6": 4,
     }
-    assert first_events["1"].reasons == ("prolonged_face_covering_at_door",)
+    assert first_events["1"].reasons == ("prolonged_face_covering",)
     assert first_events["2"].reasons == (
-        "prolonged_posture_at_door",
+        "prolonged_posture",
     )
 
 
@@ -433,9 +395,9 @@ def test_prolonged_face_covering_uses_person_id_and_tolerates_short_gaps() -> No
     }
     for identifier, frame in first_frames.items():
         event = next(a for a in events if a.id == identifier and a.start_frame_id == frame)
-        assert event.reasons == ("prolonged_face_covering_at_door",)
+        assert event.reasons == ("prolonged_face_covering",)
     assert next(a for a in events if a.id == "1" and a.start_frame_id == 300).reasons == (
-        "previously_identified_thief",
+        "known_thief",
     )
 
 
@@ -455,7 +417,7 @@ def test_confirmed_posture_anomaly_starts_at_first_suspicious_frame() -> None:
     first_confirmed = events[0]
     assert (first_confirmed.start_frame_id, first_confirmed.end_frame_id) == (146, 445)
     assert first_confirmed.reasons == (
-        "prolonged_posture_at_door",
+        "prolonged_posture",
     )
 
 
@@ -519,28 +481,24 @@ def test_suspicious_posture_duration_is_per_person_and_handles_gaps() -> None:
                 "object(4,person,10,10)", "person_bbox(4,10000,10000,30000,30000)",
                 "has_posture(4,crouched)", "has_matched_pose(4)",
             ))
-        if frame_id == 299:
-            facts.extend(("object(10,wrench,10,10)", "object_bbox(10,15000,15000,25000,25000)", "threat_object(10)"))
         frames.append(tuple(facts))
 
     results = run_burglary(frames, require_frame_results=True)
     events = {(a.id, a.start_frame_id): set(a.reasons) for a in anomalies(results, "thief")}
     expected = {
-        ("1", 299): {"prolonged_posture_at_door", "person_with_tool_at_door"},
-        ("2", 299): {"person_with_tool_at_door"},
-        ("2", 399): {"prolonged_posture_at_door"},
-        ("3", 301): {"prolonged_posture_at_door"},
+        ("1", 299): {"prolonged_posture"},
+        ("2", 399): {"prolonged_posture"},
+        ("3", 301): {"prolonged_posture"},
     }
-    expected.update({("1", frame): {"prolonged_posture_at_door", "unknown_posture_at_door"} for frame in range(300, 330)})
-    expected.update({("1", frame): {"prolonged_posture_at_door"} for frame in range(330, 670)})
-    expected.update({("2", frame): {"previously_identified_thief"} for frame in range(300, 399)})
-    expected.update({("3", frame): {"prolonged_posture_at_door", "unknown_posture_at_door"} for frame in (299, 300)})
-    expected.update({("4", frame): {"prolonged_posture_at_door"} for frame in (*range(300, 601, 30), 629)})
+    expected.update({("1", frame): {"prolonged_posture", "unknown_posture_at_door"} for frame in range(300, 330)})
+    expected.update({("1", frame): {"prolonged_posture"} for frame in range(330, 670)})
+    expected.update({("3", frame): {"prolonged_posture", "unknown_posture_at_door"} for frame in (299, 300)})
+    expected.update({("4", frame): {"prolonged_posture"} for frame in (*range(300, 601, 30), 629)})
     expected.update({
-        ("1", 0): {"prolonged_posture_at_door"},
-        ("2", 100): {"prolonged_posture_at_door"},
-        ("3", 0): {"prolonged_posture_at_door"},
-        ("4", 0): {"prolonged_posture_at_door"},
+        ("1", 0): {"prolonged_posture"},
+        ("2", 100): {"prolonged_posture"},
+        ("3", 0): {"prolonged_posture"},
+        ("4", 0): {"prolonged_posture"},
     })
     assert events == expected
     unknown_events = {(c.id, c.start_frame_id) for c in candidates(results, "unknown_posture")}
@@ -618,16 +576,16 @@ def test_unknown_starts_and_extends_sequences_and_resets_gap() -> None:
     }
     for identifier in ("1", "2", "3", "4", "5", "6", "7"):
         assert first_events[identifier].reasons == (
-            "prolonged_posture_at_door", "unknown_posture_at_door",
+            "prolonged_posture", "unknown_posture_at_door",
         )
     assert first_events["8"].reasons == (
-        "prolonged_posture_at_door",
+        "prolonged_posture",
     )
     assert any(
         event.id == "1"
         and (event.start_frame_id, event.end_frame_id) == (0, 300)
         and set(event.reasons) == {
-            "prolonged_posture_at_door",
+            "prolonged_posture",
             "unknown_posture_at_door",
         }
         for event in events

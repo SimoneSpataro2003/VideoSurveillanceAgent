@@ -435,7 +435,7 @@ class TestPerceptionPipeline:
         assert not any(fact.startswith("threat_object(") for fact in frame.facts)
         assert not any(fact.startswith("wearing_face_covering(") for fact in frame.facts)
 
-    def test_untracked_specific_firearm_detection_still_generates_anomaly_facts(self):
+    def test_untracked_firearm_detection_still_generates_anomaly_facts(self):
         perception = make_perception(
             detections=[([100, 50, 300, 400], 0.9, 7, 0)],
         )
@@ -453,7 +453,7 @@ class TestPerceptionPipeline:
         assert "object(2,handgun,225,220)" in frame.facts
         assert "object_bbox(2,200000,200000,250000,240000)" in frame.facts
 
-    def test_weak_generic_gun_detection_is_filtered(self):
+    def test_firearm_below_configured_threshold_is_filtered(self):
         perception = make_perception(
             detections=[([100, 50, 300, 400], 0.9, 7, 0)],
         )
@@ -461,7 +461,7 @@ class TestPerceptionPipeline:
         perception._manual_areas = []
         perception._class_names = {0: "person", 1: "gun"}
         perception._raw_detection_candidates = [
-            ([200, 200, 250, 240], 1, 0.038),
+            ([200, 200, 250, 240], 1, 0.019),
         ]
 
         with redirect_stdout(io.StringIO()):
@@ -578,12 +578,7 @@ class TestPerceptionPipeline:
             detections=[
                 ([100, 100, 300, 400], 0.9, 1, 0),
                 ([320, 100, 420, 200], 0.31, 2, 1),
-                (
-                    [440, 100, 540, 200],
-                    generic_firearm_confidence - 0.001,
-                    3,
-                    2,
-                ),
+                ([440, 100, 540, 200], 0.019, 3, 2),
                 ([560, 100, 620, 200], detection_confidence - 0.001, 4, 3),
                 ([100, 300, 150, 360], 0.24, 5, 4),
             ],
@@ -667,20 +662,16 @@ class TestPerceptionPipeline:
         assert "object(2,handgun,428,370)" in frame.facts
         assert "threat_object(2)" in frame.facts
         assert "object_bbox(2,390000,344000,466000,396000)" in frame.facts
-        assert not any(fact.startswith("person_tool_overlap(") for fact in frame.facts)
-        assert not any(fact.startswith("object(") and ",firearm," in fact for fact in frame.facts)
+        assert "person_tool_overlap(1,2)" in frame.facts
+        assert "object(3,firearm,491,228)" in frame.facts
 
-    def test_burglary_firearm_threshold_does_not_apply_to_a_non_firearm(self):
+    def test_non_firearm_tool_uses_its_own_confidence_threshold(self):
         perception = Perception.__new__(Perception)
-        perception._vocabulary = ScenarioVocabulary.from_config_file(
-            BURGLARY_RULES.with_name("perception.json")
-        )
+        perception._vocabulary = ScenarioVocabulary(suspicious_tools=frozenset({"wrench"}))
 
         assert perception._confidence_threshold_for_class(
             "wrench",
             detection_min_confidence=0.06,
-            firearm_min_confidence=0.003,
-            generic_firearm_min_confidence=0.04,
         ) == 0.25
 
     def test_guns_requires_at_least_ten_percent_firearm_confidence(self):
@@ -691,9 +682,19 @@ class TestPerceptionPipeline:
             assert perception._confidence_threshold_for_class(
                 class_name,
                 detection_min_confidence=0.08,
-                firearm_min_confidence=0.015,
-                generic_firearm_min_confidence=0.05,
             ) == 0.10
+
+    def test_robbery_uses_configured_threshold_for_all_firearms(self):
+        perception = Perception.__new__(Perception)
+        perception._vocabulary = ScenarioVocabulary.from_config_file(
+            ROBBERY_RULES.with_name("perception.json")
+        )
+
+        for class_name in ("firearm", "gun", "handgun", "pistol"):
+            assert perception._confidence_threshold_for_class(
+                class_name,
+                detection_min_confidence=0.06,
+            ) == 0.02
 
     def test_guns_filters_firearms_below_its_confidence_threshold(self):
         perception = make_perception(
