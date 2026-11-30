@@ -119,6 +119,40 @@ class SerializationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing candidate_description"):
             parse_reasoning_result("candidate_anomaly(2,covered_face,3,7)")
 
+    def test_candidate_single_frame_uses_separate_description(self) -> None:
+        result = parse_reasoning_result(
+            '{"answers":["candidate_anomaly(2,covered_face,7), '
+            'candidate_context(covered_face,\\"Face covered\\"), '
+            'candidate_reason(2,covered_face,wearing_face_covering)"],"timestamp":"7"}'
+        )
+        candidate = result.candidate_anomalies[0]
+        self.assertEqual((7, 7, "Face covered", ("wearing_face_covering",)), (
+            candidate.start_frame_id, candidate.end_frame_id,
+            candidate.description, candidate.reasons,
+        ))
+        with self.assertRaisesRegex(ValueError, "Missing candidate_description"):
+            parse_reasoning_result("candidate_anomaly(2,covered_face,7)")
+        result = parse_reasoning_result(
+            'candidate_description(covered_face,"Face covered"), '
+            'candidate_anomaly(2,covered_face,7)'
+        )
+        self.assertEqual("Face covered", result.candidate_anomalies[0].description)
+        with self.assertRaises(ValueError):
+            parse_reasoning_result(
+                'candidate_description(covered_face,"Face covered"), '
+                'candidate_anomaly(2,covered_face,not_a_frame)'
+            )
+
+    def test_legacy_candidate_with_embedded_description(self) -> None:
+        for fact, frames in (
+            ('candidate_anomaly(2,covered_face,"Face covered",7)', (7, 7)),
+            ('candidate_anomaly(2,covered_face,"Face covered",3,7)', (3, 7)),
+        ):
+            with self.subTest(fact=fact):
+                candidate = parse_reasoning_result(fact).candidate_anomalies[0]
+                self.assertEqual("Face covered", candidate.description)
+                self.assertEqual(frames, (candidate.start_frame_id, candidate.end_frame_id))
+
     def test_reject_invalid_tracking_assignments(self) -> None:
         for value in ("track_assignment(,3,7)", "track_assignment(8,3,-1)", "track_assignment(8,3)"):
             with self.subTest(value=value), self.assertRaises(ValueError):

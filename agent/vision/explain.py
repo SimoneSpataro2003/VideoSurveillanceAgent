@@ -33,22 +33,28 @@ def _intersection_over_union(first: tuple[float, ...], second: tuple[float, ...]
 class LimeDetectionExplainer:
     """Explain one YOLO-World detection, not a DP-SR inference or a pose."""
 
-    def __init__(self, model: YOLOWorld, device: str, *, num_samples: int = 200) -> None:
+    def __init__(
+        self, model: YOLOWorld, device: str, *,
+        num_samples: int = 200, image_size: int | None = None,
+    ) -> None:
         if num_samples < 2:
             raise ValueError("LIME requires at least two samples")
         self._model = model
         self._device = device
         self._num_samples = num_samples
+        self._image_size = image_size
 
     def explain(self, bgr: np.ndarray, target: Detection, output_path: Path) -> bool:
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
         def score(images: list[np.ndarray]) -> np.ndarray:
+            options = {"imgsz": self._image_size} if self._image_size is not None else {}
             results = self._model.predict(
                 [cv2.cvtColor(image.astype(np.uint8), cv2.COLOR_RGB2BGR) for image in images],
                 conf=0.001,
                 device=self._device,
                 verbose=False,
+                **options,
             )
             if len(results) != len(images):
                 raise RuntimeError("YOLO returned an unexpected number of LIME predictions")

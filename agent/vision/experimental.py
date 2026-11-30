@@ -20,7 +20,7 @@ from ..common.text import sanitize_atom
 from ..model.types import Area, PerceptionFrame, TrackAssignment
 from .door import locate_door
 from .explain import LimeDetectionExplainer
-from .geometry import associate_face_covering, box_overlaps_area, boxes_intersect
+from .geometry import associate_face_covering, box_overlaps_area, boxes_intersect, firearm_boxes_duplicate
 from .pose import PoseAnalyzer
 from .video import read_source_frame, save_source_frame
 from .vocabulary import ScenarioVocabulary
@@ -77,6 +77,9 @@ class ExperimentalPerception:
 
     _PERSON_TRACK_BUFFER = 30
     _DETECTION_MIN_CONFIDENCE = 0.25
+    _FIREARMS_INFERENCE_SIZE = 1280
+    _FIREARMS_POSE_SIZE = 960
+    _FIREARMS_FALLBACK_POSE_SIZE = 864
 
     def __init__(
         self,
@@ -126,9 +129,7 @@ class ExperimentalPerception:
             if not math.isfinite(self._fps) or self._fps <= 0:
                 raise RuntimeError(f"OpenCV cannot read FPS from video: {video_path}")
             self._world = YOLOWorld(model_path)
-            prompts = vocabulary.prompts
-            if not vocabulary.firearms_only:
-                prompts = ["person"] + prompts
+            prompts = list(dict.fromkeys(["person", *vocabulary.prompts]))
             self._world.set_classes(prompts)
             self._pose = YOLO("yolov8n-pose.pt")
             tracker_config = YAML.load(ROOT / "cfg/trackers/bytetrack.yaml")
@@ -251,14 +252,31 @@ class ExperimentalPerception:
             if x1 >= x2 or y1 >= y2:
                 raise RuntimeError("YOLO-World returned an empty bounding box")
 
-        selected = [
-            index for index, (name, confidence) in enumerate(zip(names, confidences))
-            if confidence > (
+        selected = []
+        for index, (name, confidence) in enumerate(zip(names, confidences)):
+            if (
+                name in self._vocabulary.firearms
+                and self._vocabulary.firearm_min_confidence is not None
+            ):
+                if confidence >= self._vocabulary.firearm_min_confidence:
+                    selected.append(index)
+            elif confidence > (
                 self._vocabulary.face_covering_min_confidence
                 if name in self._vocabulary.face_coverings
                 else self._DETECTION_MIN_CONFIDENCE
-            )
-        ]
+            ):
+                selected.append(index)
+        if self._vocabulary.firearms_only:
+            kept: list[int] = []
+            for index in sorted(selected, key=lambda i: -confidences[i]):
+                if names[index] in self._vocabulary.firearms and any(
+                    names[other] in self._vocabulary.firearms
+                    and firearm_boxes_duplicate(xyxys[index], xyxys[other])
+                    for other in kept
+                ):
+                    continue
+                kept.append(index)
+            selected = sorted(kept)
         xyxys = [xyxys[index] for index in selected]
         classes = [classes[index] for index in selected]
         confidences = [confidences[index] for index in selected]
@@ -353,6 +371,10 @@ class ExperimentalPerception:
         facts: list[str] = []
         for class_name in sorted(self._vocabulary.suspicious_tools):
             facts.append(f"suspicious_tool_class({class_name})")
+        for class_name in sorted(self._vocabulary.weapons):
+            facts.append(f"weapon_class({class_name})")
+        for class_name in sorted(self._vocabulary.firearms):
+            facts.append(f"firearm_class({class_name})")
         for class_name in sorted(self._vocabulary.face_coverings):
             facts.append(f"face_covering_class({class_name})")
         for class_name in sorted(self._vocabulary.suspicious_postures):
@@ -419,15 +441,9 @@ class ExperimentalPerception:
             for detection in detections
             if detection.class_name == "person"
         ]
-        if keypoints is None:
-            if boxes is not None and len(boxes) > 0:
-                raise RuntimeError("YOLO-Pose returned boxes without keypoints")
-            return [
-                f"has_posture({person_id},unknown)"
-                for person_id, person_box in person_detections
-                if any(box_overlaps_area(area.polygon, person_box) for area in entrance_areas)
-            ]
-        if len(keypoints) == 0:
+        if keypoints is None and boxes is not None and len(boxes) > 0:
+            raise RuntimeError("YOLO-Pose returned boxes without keypoints")
+        if keypoints is None or len(keypoints) == 0:
             return [
                 f"has_posture({person_id},unknown)"
                 for person_id, person_box in person_detections
@@ -441,12 +457,6 @@ class ExperimentalPerception:
         if len(xyxys) != len(points) or (confidences is not None and len(confidences) != len(points)):
             raise RuntimeError("YOLO-Pose returned inconsistent detection arrays")
         facts: list[str] = []
-        entrance_areas = [area for area in areas if area.area_type == "entrance_zone"]
-        person_detections = [
-            (detection.identifier, detection.xyxy)
-            for detection in detections
-            if detection.class_name == "person"
-        ]
         matched_person_ids: set[int | str] = set()
         for index, (xyxy, pose_points) in enumerate(zip(xyxys, points)):
             identifier = f"pose_{self._next_pose_id}"
@@ -503,6 +513,63 @@ class ExperimentalPerception:
                 facts.append(f"has_posture({person_id},unknown)")
         return facts
 
+    def _firearm_pose_facts(
+        self, result: Results, detections: list[_Detection]
+    ) -> list[str]:
+        if not self._vocabulary.firearms_only:
+            return []
+        persons = self._person_boxes(detections)
+        keypoints = result.keypoints
+        points = [] if keypoints is None else keypoints.xy.cpu().numpy()
+        confidences = (
+            None if keypoints is None or keypoints.conf is None
+            else keypoints.conf.cpu().numpy()
+        )
+        if confidences is not None and len(points) != len(confidences):
+            raise RuntimeError("YOLO-Pose returned inconsistent detection arrays")
+        facts: list[str] = []
+        for firearm in detections:
+            if firearm.class_name not in self._vocabulary.firearms:
+                continue
+            overlapping = [
+                (person_id, person_box)
+                for person_id, person_box in persons
+                if boxes_intersect(person_box, firearm.xyxy)
+            ]
+            association = None
+            if len(overlapping) == 1 and confidences is not None:
+                person_id, person_box = overlapping[0]
+                matching_poses = [
+                    index for index, pose_points in enumerate(points)
+                    if PoseAnalyzer.match_person(
+                        person_box, [pose_points], [confidences[index]]
+                    ) is not None
+                ]
+                if len(matching_poses) == 1:
+                    index = matching_poses[0]
+                    matching_person_count = sum(
+                        PoseAnalyzer.match_person(
+                            other_box, [points[index]], [confidences[index]]
+                        ) is not None
+                        for _, other_box in persons
+                    )
+                    if matching_person_count == 1:
+                        association = PoseAnalyzer.firearm_arm(
+                            firearm.xyxy, points[index], confidences[index]
+                        )
+                    if association is not None and association[1]:
+                        if association[0] == "both":
+                            facts.append(
+                                f"firearm_both_arms_perpendicular({firearm.identifier},{person_id})"
+                            )
+                        else:
+                            facts.append(
+                                f"firearm_held_perpendicular({firearm.identifier},{person_id},{association[0]})"
+                            )
+            if association is None:
+                facts.append(f"firearm_arm_unresolved({firearm.identifier})")
+        return facts
+
     def next_frame(self) -> PerceptionFrame:
         if self._ended:
             raise StopIteration
@@ -530,14 +597,48 @@ class ExperimentalPerception:
         world_confidence = min(
             self._DETECTION_MIN_CONFIDENCE, self._vocabulary.face_covering_min_confidence
         )
-        world_result = self._world.predict(frame, conf=world_confidence, device=self._device, verbose=False)[0]
-        pose_result = self._pose.predict(frame, conf=0.25, device=self._device, verbose=False)[0]
+        if self._vocabulary.firearms and self._vocabulary.firearm_min_confidence is not None:
+            world_confidence = min(world_confidence, self._vocabulary.firearm_min_confidence)
+        world_options = (
+            {"imgsz": self._FIREARMS_INFERENCE_SIZE}
+            if self._vocabulary.firearms_only else {}
+        )
+        world_result = self._world.predict(
+            frame, conf=world_confidence, device=self._device, verbose=False, **world_options
+        )[0]
+        pose_options = {"imgsz": self._FIREARMS_POSE_SIZE} if self._vocabulary.firearms_only else {}
+        pose_result = self._pose.predict(
+            frame, conf=0.25, device=self._device, verbose=False, **pose_options
+        )[0]
         detections = self._extract_detections(world_result)
         areas = self._select_areas(frame, detections)
         facts = ["untracked_frame", f"coordinate_scale({self._scale})"]
         facts.extend(self._area_facts(areas))
         facts.extend(self._detection_facts(detections, areas))
         facts.extend(self._pose_facts(pose_result, detections, areas))
+        firearm_facts = self._firearm_pose_facts(pose_result, detections)
+        person_boxes = self._person_boxes(detections)
+        unresolved = [
+            detection for detection in detections
+            if f"firearm_arm_unresolved({detection.identifier})" in firearm_facts
+            and sum(boxes_intersect(person_box, detection.xyxy) for _, person_box in person_boxes) == 1
+        ]
+        if unresolved:
+            fallback_pose = self._pose.predict(
+                frame, conf=0.25, device=self._device, verbose=False,
+                imgsz=self._FIREARMS_FALLBACK_POSE_SIZE,
+            )[0]
+            fallback_facts = self._firearm_pose_facts(fallback_pose, detections)
+            for detection in unresolved:
+                prefixes = (
+                    f"firearm_held_perpendicular({detection.identifier},",
+                    f"firearm_both_arms_perpendicular({detection.identifier},",
+                )
+                resolved = [fact for fact in fallback_facts if fact.startswith(prefixes)]
+                if resolved:
+                    firearm_facts.remove(f"firearm_arm_unresolved({detection.identifier})")
+                    firearm_facts.extend(resolved)
+        facts.extend(firearm_facts)
 
         annotated = pose_result.plot(img=frame.copy(), boxes=False, labels=False)
         if self._writer is None:
@@ -577,7 +678,13 @@ class ExperimentalPerception:
         if detection is None:
             return False
         frame = read_source_frame(video_path=self._video_path, frame_id=frame_id)
-        return LimeDetectionExplainer(self._world, self._device).explain(frame, detection, output_path)
+        if self._vocabulary.firearms_only:
+            explainer = LimeDetectionExplainer(
+                self._world, self._device, image_size=self._FIREARMS_INFERENCE_SIZE
+            )
+        else:
+            explainer = LimeDetectionExplainer(self._world, self._device)
+        return explainer.explain(frame, detection, output_path)
 
     def record_track_assignments(self, assignments: tuple[TrackAssignment, ...]) -> None:
         for assignment in assignments:

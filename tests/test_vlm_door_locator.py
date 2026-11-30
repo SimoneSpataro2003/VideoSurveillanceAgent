@@ -121,6 +121,70 @@ def test_gemini_door_locator_sends_whole_video_with_structured_response_config(t
     assert generate.call_args.kwargs["config"]["response_mime_type"] == "application/json"
 
 
+@pytest.mark.parametrize("whole_video", [True, False])
+def test_uploaded_video_preserves_metadata_and_cleanup(tmp_path, monkeypatch, whole_video) -> None:
+    video_path = tmp_path / "clip.mp4"
+    video_path.write_bytes(b"video")
+    classifier = GeminiVLMClassifier.__new__(GeminiVLMClassifier)
+    classifier._inline_video_max_bytes = 0
+    classifier._timeout_s = 1
+    classifier._client = mock.Mock()
+    uploaded = SimpleNamespace(
+        name="files/1", uri="https://example.test/1", mime_type=None, state="ACTIVE"
+    )
+    classifier._client.files.upload.return_value = uploaded
+    types = SimpleNamespace(
+        Part=lambda **kwargs: SimpleNamespace(**kwargs),
+        FileData=lambda **kwargs: SimpleNamespace(**kwargs),
+        VideoMetadata=lambda **kwargs: SimpleNamespace(**kwargs),
+    )
+    monkeypatch.setattr(gemini, "genai_types", types)
+
+    if whole_video:
+        part, cleanup = classifier._video_file_part(str(video_path))
+        assert not hasattr(part, "video_metadata")
+    else:
+        part, cleanup = classifier._upload_video_part(video_path=str(video_path), fps=4.0)
+        assert part.video_metadata.fps == 4.0
+
+    classifier._client.files.upload.assert_called_once_with(file=str(video_path))
+    assert part.file_data.file_uri == uploaded.uri
+    assert part.file_data.mime_type == "video/mp4"
+    cleanup()
+    classifier._client.files.delete.assert_called_once_with(name=uploaded.name)
+
+
+@pytest.mark.parametrize("whole_video", [True, False])
+@pytest.mark.parametrize("failure", ["upload", "processing", "missing_uri"])
+def test_uploaded_video_errors_are_preserved(tmp_path, monkeypatch, whole_video, failure) -> None:
+    video_path = tmp_path / "clip.mp4"
+    video_path.write_bytes(b"video")
+    classifier = GeminiVLMClassifier.__new__(GeminiVLMClassifier)
+    classifier._inline_video_max_bytes = 0
+    classifier._timeout_s = 1
+    classifier._client = mock.Mock()
+    monkeypatch.setattr(gemini, "genai_types", SimpleNamespace())
+    uploaded = SimpleNamespace(
+        uri=None if failure == "missing_uri" else "https://example.test/1",
+        mime_type=None,
+        state="FAILED" if failure == "processing" else "ACTIVE",
+    )
+    classifier._client.files.upload.return_value = uploaded
+    if failure == "upload":
+        classifier._client.files.upload.side_effect = ValueError("upload error")
+    expected = {
+        "upload": "Gemini video upload failed: upload error",
+        "processing": "Gemini video upload failed: Gemini uploaded video entered state FAILED",
+        "missing_uri": "Gemini uploaded video did not return a valid file URI",
+    }[failure]
+
+    with pytest.raises(RuntimeError, match=expected):
+        if whole_video:
+            classifier._video_file_part(str(video_path))
+        else:
+            classifier._upload_video_part(video_path=str(video_path), fps=4.0)
+
+
 @pytest.fixture
 def door_classifier(monkeypatch):
     classifier = GeminiVLMClassifier.__new__(GeminiVLMClassifier)

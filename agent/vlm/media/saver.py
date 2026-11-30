@@ -46,9 +46,11 @@ class VlmInputSaver:
             else:
                 saved_path = event_dir / "input.mp4"
                 write_clip_video(clip, saved_path, empty_clip_ok=True)
-            self._log_vlm_input(f"saved_input={saved_path}")
+            if self._logger is not None:
+                self._logger.vlm_input(f"saved_input={saved_path}", console=False)
         except Exception as exc:
-            self._log_warning(f"source=vlm save_input_error={exc}", console=True)
+            if self._logger is not None:
+                self._logger.warning(f"source=vlm save_input_error={exc}", console=True)
 
     def _save_frames(self, event_dir: Path, clip: ExtractedClip) -> Path:
         for index, frame in enumerate(clip.frames):
@@ -73,21 +75,3 @@ class VlmInputSaver:
     def _safe_filename(value: str) -> str:
         cleaned = NON_FILENAME_RE.sub("_", value).strip("_")
         return cleaned or "unknown"
-
-    def _log_vlm_input(
-        self,
-        message: str,
-        *,
-        console: bool = False,
-    ) -> None:
-        if self._logger is not None:
-            self._logger.vlm_input(message, console=console)
-
-    def _log_warning(
-        self,
-        message: str,
-        *,
-        console: bool = False,
-    ) -> None:
-        if self._logger is not None:
-            self._logger.warning(message, console=console)

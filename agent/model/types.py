@@ -38,6 +38,7 @@ class CandidateAnomaly:
         Build a CandidateAnomaly from a fact string.
 
         Supported formats:
+        - candidate_anomaly(id,type,instant) with a candidate_description fact
         - candidate_anomaly(id,type,start,end) with a candidate_description fact
         - candidate_anomaly(id,type,description,instant)
         - candidate_anomaly(id,type,description,start,end)
@@ -49,6 +50,13 @@ class CandidateAnomaly:
         args = _fact_args(fact_string)
 
         match len(args):
+            case 3:
+                candidate_id, candidate_type, instant = args
+                if descriptions is None or candidate_type not in descriptions:
+                    raise ValueError(f"Missing candidate_description for {candidate_type}")
+                description = descriptions[candidate_type]
+                start_frame_id, end_frame_id = _frame_range(instant)
+
             case 4:
                 candidate_id, candidate_type, third, fourth = args
                 if third.lstrip("-").isdigit():
@@ -66,7 +74,8 @@ class CandidateAnomaly:
 
             case _:
                 raise ValueError(
-                    "Expected candidate_anomaly(id,type,start,end), "
+                    "Expected candidate_anomaly(id,type,instant), "
+                    "candidate_anomaly(id,type,start,end), "
                     "candidate_anomaly(id,type,description,instant) or "
                     "candidate_anomaly(id,type,description,start,end), "
                     f"got: {fact_string}"
@@ -206,7 +215,7 @@ class ReasoningResult:
 
     Attributes:
         anomalies: Confirmed anomalies inferred by the reasoner.
-        candidate_anomalies: Potential anomalies that need VLM validation.
+        candidate_anomalies: Potential anomalies reported without VLM classification.
         track_assignments: Detector-to-track mappings for individual frames.
         frame_id: Source-frame timestamp supplied by DP-SR, when available.
     """

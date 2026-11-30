@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Sequence
 
 import numpy as np
@@ -10,6 +11,7 @@ class PoseAnalyzer:
     MIN_TORSO_LENGTH = 15.0
     LEANING_TILT_DEGREES = 25.0
     LYING_TILT_DEGREES = 75.0
+    ARM_PERPENDICULAR_TOLERANCE_DEGREES = 30.0
 
     @staticmethod
     def visible_point(
@@ -56,6 +58,60 @@ class PoseAnalyzer:
             if best is None or distance < best[0]:
                 best = (distance, np.asarray(keypoints_xy), keypoints_conf)
         return None if best is None else (best[1], best[2])
+
+    @staticmethod
+    def firearm_arm(
+        firearm_xyxy: tuple[float, float, float, float],
+        keypoints_xy: np.ndarray,
+        keypoints_conf: np.ndarray | None,
+    ) -> tuple[str, bool] | None:
+        if keypoints_conf is None or len(keypoints_xy) < 17 or len(keypoints_conf) < 17:
+            return None
+        indices = (5, 6, 9, 10, 11, 12)
+        if not all(
+            np.isfinite(keypoints_conf[index])
+            and keypoints_conf[index] >= PoseAnalyzer.KEYPOINT_MIN_CONFIDENCE
+            and np.isfinite(keypoints_xy[index]).all()
+            for index in indices
+        ):
+            return None
+        shoulders = (keypoints_xy[5] + keypoints_xy[6]) / 2
+        hips = (keypoints_xy[11] + keypoints_xy[12]) / 2
+        torso = hips - shoulders
+        torso_length = float(np.linalg.norm(torso))
+        if torso_length < PoseAnalyzer.MIN_TORSO_LENGTH:
+            return None
+
+        x1, y1, x2, y2 = firearm_xyxy
+        matches = []
+        arm_angles = []
+        for side, shoulder_index, wrist_index in (("left", 5, 9), ("right", 6, 10)):
+            wrist = keypoints_xy[wrist_index]
+            arm = wrist - keypoints_xy[shoulder_index]
+            arm_length = float(np.linalg.norm(arm))
+            perpendicular = None
+            if arm_length >= torso_length * 0.2:
+                projection = abs(float(np.dot(arm, torso)))
+                limit = (
+                    math.sin(math.radians(PoseAnalyzer.ARM_PERPENDICULAR_TOLERANCE_DEGREES))
+                    * arm_length * torso_length
+                )
+                perpendicular = projection <= limit or math.isclose(projection, limit, rel_tol=1e-6)
+            arm_angles.append(perpendicular)
+            distance = math.hypot(
+                max(x1 - wrist[0], 0, wrist[0] - x2),
+                max(y1 - wrist[1], 0, wrist[1] - y2),
+            )
+            if distance <= torso_length * 0.25:
+                matches.append((side, perpendicular))
+        if len(matches) != 1:
+            return (
+                ("both", True)
+                if matches and all(angle is True for angle in arm_angles)
+                else None
+            )
+        side, perpendicular = matches[0]
+        return None if perpendicular is None else (side, perpendicular)
 
     @staticmethod
     def estimate_posture(

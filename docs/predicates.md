@@ -103,6 +103,43 @@ detected suspicious-tool bounding box. Even a small overlap is reported.
 
 ---
 
+### `firearm_class(Class)`
+
+Perception emits this fact for each firearm class in the scenario's
+configuration. Guns and Robbery use it without maintaining separate class lists.
+
+### `weapon_class(Class)`
+
+Perception emits this fact for each class in the `weapons` configuration.
+Robbery also derives it for configured firearm classes. Configured weapons and
+firearms are automatically included among suspicious-tool classes, whereas
+other suspicious tools are not necessarily weapons.
+
+---
+
+### `firearm_held_perpendicular(FirearmID, PersonID, Side)`
+
+In the firearms-only pipeline, a firearm box overlaps exactly one person and a
+uniquely matched pose places exactly one visible wrist near the box. `Side` is
+`left` or `right`. The corresponding shoulder-to-wrist vector is 90 degrees
+to the shoulder-to-hip-midpoint torso vector, within 30 degrees. This is a 2D
+estimate, not proof of a grip.
+
+### `firearm_both_arms_perpendicular(FirearmID, PersonID)`
+
+A firearm box overlaps exactly one person and a uniquely associated pose has
+both wrists near the firearm and both shoulder-to-wrist vectors perpendicular
+to the torso, within 30 degrees. It is emitted when a unique holding wrist
+cannot be identified; it does not prove that the firearm is being held.
+
+### `firearm_arm_unresolved(FirearmID)`
+
+The firearm cannot be unambiguously associated with a person and holding arm,
+including when no person overlaps it or the required pose keypoints are missing.
+No such fact is emitted for a confidently associated arm outside the angle range.
+
+---
+
 ### `area(AreaID, AreaType)`
 Represents a semantic region defined by the user.
 
@@ -172,46 +209,61 @@ Use this predicate when the confirmed anomaly depends on temporal behavior and d
 
 ---
 
-### `candidate_anomaly(ID, AnomalyType, Description, T)`
+### `candidate_anomaly(ID, AnomalyType, T)`
 
 Represents a **single-frame candidate anomaly**.
 
 - `ID`: identifier of the involved entity
 - `AnomalyType`: label of the candidate anomaly
-- `Description`: natural language description of the candidate anomaly
 - `T`: frame number. Use `@now` to refer to the current frame.
 
 Use this predicate when:
 - the situation may be anomalous
 - symbolic reasoning is not sufficient to confirm it
 
-The VLM receives the frame identified by `T` together with `Description`.
+The candidate is reported as a potential anomaly; it is not classified by a VLM.
 
 ---
 
-### `candidate_anomaly(ID, AnomalyType, Description, T1, T2)`
+### `candidate_anomaly(ID, AnomalyType, T1, T2)`
 
 Represents a **temporal candidate anomaly** over an interval.
 
 - `ID`: identifier of the involved entity
 - `AnomalyType`: label of the candidate anomaly
-- `Description`: natural language description of the candidate anomaly
 - `T1`: first frame number of the interval
 - `T2`: last frame number of the interval, with `T1 <= T2`
 
 Use this predicate when the anomaly depends on temporal behavior.
 
-The VLM receives visual evidence extracted from the inclusive interval `[T1, T2]` together with `Description`.
+The candidate is reported as a potential anomaly; it is not classified by a VLM.
 
-Examples:
-- loitering
-- suspicious inactivity
+### `candidate_description(AnomalyType, Description)`
+
+Associates a candidate type with its natural-language description. The parser
+requires this description for each candidate using the forms above. The
+included Burglary, Guns and Robbery rules also emit the temporary
+`candidate_context(AnomalyType, Description)` when a candidate exists, so
+the description accompanies the candidate in DP-SR's output. Either predicate
+is accepted by the parser; conflicting descriptions for the same type are
+rejected.
+
+For compatibility, the parser also accepts the legacy forms
+`candidate_anomaly(ID, AnomalyType, Description, T)` and
+`candidate_anomaly(ID, AnomalyType, Description, T1, T2)`. These embed the
+description directly and do not require a separate description fact.
+
+### `anomaly_reason(ID, AnomalyType, Reason)` and `candidate_reason(ID, AnomalyType, Reason)`
+
+Optional output facts attach symbolic reasons to confirmed anomalies and
+candidates, respectively. Reasons are associated by ID and type; they do not
+change the classification on their own.
 
 ---
 
 ## Meaning of `ID`
 
-The first argument of `anomaly/3`, `anomaly/4`, `candidate_anomaly/4`, and
+The first argument of `anomaly/3`, `anomaly/4`, `candidate_anomaly/3`, `candidate_anomaly/4`, and
 `candidate_anomaly/5` identifies the entity involved in the anomaly.
 
 In most examples, anomalies are expressed with respect to detected objects.

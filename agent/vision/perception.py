@@ -17,7 +17,7 @@ from ..common.text import sanitize_atom
 from ..logging.events import format_detection_summary
 from ..model.types import Area, PerceptionFrame
 from .door import locate_door
-from .geometry import associate_face_covering, box_overlaps_area, boxes_intersect
+from .geometry import associate_face_covering, box_overlaps_area, boxes_intersect, firearm_boxes_duplicate
 from .pose import PoseAnalyzer
 from .video import save_source_frame
 from .vocabulary import ScenarioVocabulary
@@ -443,6 +443,10 @@ class Perception:
         facts = [f"area({area.area_id},{area.area_type})" for area in active_areas]
         for class_name in sorted(self._vocabulary.suspicious_tools):
             facts.append(f"suspicious_tool_class({class_name})")
+        for class_name in sorted(self._vocabulary.weapons):
+            facts.append(f"weapon_class({class_name})")
+        for class_name in sorted(self._vocabulary.firearms):
+            facts.append(f"firearm_class({class_name})")
         for class_name in sorted(self._vocabulary.face_coverings):
             facts.append(f"face_covering_class({class_name})")
         for class_name in sorted(self._vocabulary.suspicious_postures):
@@ -622,7 +626,7 @@ class Perception:
                 if (
                     (class_name == existing_class or same_tool_group)
                     and (
-                        self._firearm_boxes_duplicate(source_box, existing_box)
+                        firearm_boxes_duplicate(source_box, existing_box)
                         if self._vocabulary.firearms_only and same_tool_group
                         else self._box_iou(source_box, existing_box) >= 0.5
                     )
@@ -1077,25 +1081,12 @@ class Perception:
             if class_name in self._vocabulary.firearms and any(
                 sanitize_atom(self._resolve_class_name(int(classes[other])))
                 in self._vocabulary.firearms
-                and self._firearm_boxes_duplicate(boxes[index], boxes[other])
+                and firearm_boxes_duplicate(boxes[index], boxes[other])
                 for other in kept
             ):
                 continue
             kept.append(index)
         return sorted(kept)
-
-    @classmethod
-    def _firearm_boxes_duplicate(cls, first: list[float], second: list[float]) -> bool:
-        if cls._box_iou(first, second) >= 0.5:
-            return True
-        intersection = max(min(first[2], second[2]) - max(first[0], second[0]), 0.0) * max(
-            min(first[3], second[3]) - max(first[1], second[1]), 0.0
-        )
-        smaller_area = min(
-            max(first[2] - first[0], 0.0) * max(first[3] - first[1], 0.0),
-            max(second[2] - second[0], 0.0) * max(second[3] - second[1], 0.0),
-        )
-        return smaller_area > 0 and intersection / smaller_area >= 0.8
 
     @staticmethod
     def _box_iou(first: list[float], second: list[float]) -> float:

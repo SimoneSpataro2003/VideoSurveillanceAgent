@@ -16,9 +16,11 @@ class FakeDetector:
     def __init__(self) -> None:
         self.batch_sizes: list[int] = []
         self.confidences: list[float] = []
+        self.image_sizes: list[int | None] = []
 
     def predict(self, images, **kwargs):
         self.batch_sizes.append(len(images))
+        self.image_sizes.append(kwargs.get("imgsz"))
         results = []
         for image in images:
             confidence = float(image[8:24, 8:24, 2].mean() / 255)
@@ -57,6 +59,18 @@ def test_lime_does_not_explain_a_different_detection(tmp_path: Path) -> None:
     assert not LimeDetectionExplainer(detector, "cpu", num_samples=20).explain(image, target, output)
     assert not output.exists()
     assert detector.batch_sizes == [1]
+
+
+def test_lime_uses_detection_resolution_for_baseline_and_perturbations(tmp_path: Path) -> None:
+    image = np.zeros((64, 64, 3), dtype=np.uint8)
+    image[8:24, 8:24, 2] = 128
+    target = _Detection(7, "person", 0.9, (8, 8, 24, 24))
+    detector = FakeDetector()
+
+    assert LimeDetectionExplainer(
+        detector, "cpu", num_samples=20, image_size=1280
+    ).explain(image, target, tmp_path / "frame.png")
+    assert detector.image_sizes == [1280, 1280, 1280]
 
 
 def test_lime_score_ignores_higher_confidence_wrong_class_and_location(tmp_path: Path) -> None:

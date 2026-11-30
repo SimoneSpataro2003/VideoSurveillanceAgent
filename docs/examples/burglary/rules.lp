@@ -73,6 +73,6 @@ known_thief(P) :- known_thief(P) at least 1 in {1}.
 candidate_description(unknown_posture, "A person at the entrance has an unknown posture").
 #temp unknown_posture_at_door(P) :- person_at_entrance(P, _), has_posture(P, unknown).
 #temp unknown_posture_at_door(P) :- person_at_entrance(P, _), not has_posture(P, upright), not has_posture(P, leaning_forward), not has_posture(P, lying), not has_posture(P, crouched), not has_posture(P, unknown).
-#temp candidate_anomaly(P, unknown_posture, @now, @now) :- unknown_posture_at_door(P), not prolonged_posture_at_door(P), candidate_description(unknown_posture, _).
-#temp candidate_reason(P, unknown_posture, unknown_posture_at_door) :- candidate_anomaly(P, unknown_posture, @now, @now).
-#temp candidate_context(Type, Description) :- candidate_anomaly(_, Type, _, _), candidate_description(Type, Description).
+#temp candidate_anomaly(P, unknown_posture, @now) :- unknown_posture_at_door(P), not prolonged_posture_at_door(P), candidate_description(unknown_posture, _).
+#temp candidate_reason(P, unknown_posture, unknown_posture_at_door) :- candidate_anomaly(P, unknown_posture, @now).
+#temp candidate_context(Type, Description) :- candidate_anomaly(_, Type, _), candidate_description(Type, Description).

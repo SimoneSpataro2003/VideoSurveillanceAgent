@@ -29,7 +29,7 @@ _STYLE_REASONER = "agent.reasoner"
 _STYLE_DP_SR = "agent.dp_sr"
 _STYLE_VLM = "agent.vlm"
 _STYLE_CANDIDATE = "agent.candidate"
-_STYLE_NORMAL = "agent.normal_access"       # 1. Stile per Accesso Normale
+_STYLE_NORMAL = "agent.normal_access"
 _STYLE_POTENTIAL = "agent.potential_anomaly"
 _STYLE_ANOMALY = "agent.anomaly"
 _STYLE_CANDIDATE_RESPONSE_CLEAR = "agent.candidate_response_clear"
@@ -47,7 +47,7 @@ _CHANNELS: dict[str, tuple[str, str, int]] = {
     "dp_sr_log": ("[dp-sr]", _STYLE_DP_SR, logging.INFO),
     "vlm_input": ("[vlm-input]", _STYLE_VLM, logging.INFO),
     "candidate": ("[candidate]", _STYLE_CANDIDATE, logging.INFO),
-    "normal_access": ("[normal-access]", _STYLE_NORMAL, logging.INFO),          # 2. Canale normal-access
+    "normal_access": ("[normal-access]", _STYLE_NORMAL, logging.INFO),
     "potential_anomaly": ("[potential-anomaly]", _STYLE_POTENTIAL, logging.WARNING),
     "anomaly": ("[anomaly]", _STYLE_ANOMALY, logging.WARNING),
     "warning": ("[warning]", _STYLE_WARNING, logging.WARNING),
@@ -75,9 +75,9 @@ _CONSOLE_THEME = Theme(
         _STYLE_DP_SR: "dim",
         _STYLE_VLM: "magenta",
         _STYLE_CANDIDATE: "yellow",
-        _STYLE_NORMAL: "bold green",       # 3. Colore VERDE IN GRASSETTO
-        _STYLE_POTENTIAL: "bold dark_orange",   # Colore ARANCIONE IN GRASSETTO
-        _STYLE_ANOMALY: "bold red",        # Colore ROSSO IN GRASSETTO
+        _STYLE_NORMAL: "bold green",
+        _STYLE_POTENTIAL: "bold dark_orange",
+        _STYLE_ANOMALY: "bold red",
         _STYLE_CANDIDATE_RESPONSE_CLEAR: "green",
         _STYLE_CANDIDATE_RESPONSE_ANOMALOUS: "bold red",
         _STYLE_WARNING: "yellow",
@@ -256,7 +256,6 @@ class EventLogger:
         console: bool = False,
         persist: bool = True,
     ) -> None:
-        # 4. Metodo per emettere il log di accesso normale
         self._emit_channel("normal_access", message, console=console, persist=persist)
 
     def potential_anomaly(
@@ -510,43 +509,12 @@ def _format_event_detection(
 
 def format_candidate_response(result: VLMResult) -> str:
     status = "anomalous" if result.anomaly else "not anomalous"
-
-    event = _format_typed_object_event(
-        id=result.candidate.id,
-        event_type=result.candidate.type,
-        start_frame_id=result.candidate.start_frame_id,
-        end_frame_id=result.candidate.end_frame_id,
-    )
-
-    return f"{event} {status}. Reason: {result.reason}"
-
-
-def _format_typed_object_event(
-    id: str,
-    event_type: str,
-    start_frame_id: int,
-    end_frame_id: int,
-) -> str:
-    return _format_event_with_time_range(
-        subject=_format_object_subject(id, event_type),
-        start_frame_id=start_frame_id,
-        end_frame_id=end_frame_id,
-    )
-
-
-def _format_object_subject(id: str, event_type: str) -> str:
-    return f"Entity {id} {event_type}"
-
-
-def _format_event_with_time_range(
-    subject: str,
-    start_frame_id: int,
-    end_frame_id: int,
-) -> str:
-    if start_frame_id == end_frame_id:
-        return f"{subject} at frame {start_frame_id}"
-
-    return f"{subject} from frame {start_frame_id} to frame {end_frame_id}"
+    candidate = result.candidate
+    if candidate.start_frame_id == candidate.end_frame_id:
+        frames = f"at frame {candidate.start_frame_id}"
+    else:
+        frames = f"from frame {candidate.start_frame_id} to frame {candidate.end_frame_id}"
+    return f"Entity {candidate.id} {candidate.type} {frames} {status}. Reason: {result.reason}"
 
 
 def _format_log_line(prefix: str, message: str) -> str:

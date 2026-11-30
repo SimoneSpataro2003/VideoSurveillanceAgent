@@ -1,18 +1,9 @@
-% Le impostazioni di percezione sono configurate separatamente in perception.json.
+#temp anomaly(ID, aiming, @now) :- threat_object(ID), object(ID, Class, _, _), firearm_class(Class), firearm_held_perpendicular(ID, _, _).
+#temp anomaly(ID, aiming, @now) :- threat_object(ID), object(ID, Class, _, _), firearm_class(Class), firearm_both_arms_perpendicular(ID, _).
+#temp anomaly_reason(ID, aiming, firearm_held_perpendicular_to_torso) :- anomaly(ID, aiming, @now), firearm_held_perpendicular(ID, _, _).
+#temp anomaly_reason(ID, aiming, both_arms_perpendicular_to_torso) :- anomaly(ID, aiming, @now), firearm_both_arms_perpendicular(ID, _).
 
-firearm_class(gun).
-firearm_class(firearm).
-specific_firearm_class(pistol).
-specific_firearm_class(handgun).
-specific_firearm_class(revolver).
-specific_firearm_class(shotgun).
-specific_firearm_class(rifle).
-
-firearm_class(Class) :- specific_firearm_class(Class).
-
-anomaly(ID, shooting, @now) :-
-    threat_object(ID),
-    object(ID, Class, _, _),
-    firearm_class(Class).
-
-#temp anomaly_reason(ID, shooting, firearm_class) :- anomaly(ID, shooting, @now).
+candidate_description(possible_firearm_use, "A firearm was detected but its association with an arm is uncertain").
+#temp candidate_anomaly(ID, possible_firearm_use, @now) :- threat_object(ID), object(ID, Class, _, _), firearm_class(Class), firearm_arm_unresolved(ID), not anomaly(ID, aiming, @now).
+#temp candidate_reason(ID, possible_firearm_use, firearm_arm_unresolved) :- candidate_anomaly(ID, possible_firearm_use, @now).
+#temp candidate_context(Type, Description) :- candidate_anomaly(_, Type, _), candidate_description(Type, Description).

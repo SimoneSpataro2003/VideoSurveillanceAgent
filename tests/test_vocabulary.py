@@ -12,7 +12,7 @@ EXAMPLES = Path(__file__).resolve().parents[1] / "docs" / "examples"
 def test_vocabulary_is_read_from_perception_config(tmp_path: Path) -> None:
     config = tmp_path / "perception.json"
     config.write_text(
-        '{"doors":["front_door"],"suspicious_tools":["crowbar"],'
+        '{"doors":["front_door"],"suspicious_tools":["crowbar"],"weapons":["knife"],'
         '"firearms":["gun"],"specific_firearms":["pistol"],'
         '"face_coverings":["balaclava"],'
         '"face_covering_person_prompts":[["hooded person","hood"]]}',
@@ -21,12 +21,13 @@ def test_vocabulary_is_read_from_perception_config(tmp_path: Path) -> None:
     vocabulary = ScenarioVocabulary.from_config_file(config)
 
     assert vocabulary.doors == {"front_door"}
-    assert vocabulary.suspicious_tools == {"crowbar", "gun", "pistol"}
-    assert vocabulary.non_firearm_tools == {"crowbar"}
+    assert vocabulary.suspicious_tools == {"crowbar", "knife", "gun", "pistol"}
+    assert vocabulary.weapons == {"knife"}
+    assert vocabulary.non_firearm_tools == {"crowbar", "knife"}
     assert vocabulary.specific_firearms == {"pistol"}
     assert vocabulary.face_covering_for_person_prompt("hooded_person") == "hood"
     assert set(vocabulary.prompts) == {
-        "front door", "crowbar", "gun", "pistol", "balaclava", "hooded person",
+        "front door", "crowbar", "knife", "gun", "pistol", "balaclava", "hooded person",
     }
 
 
@@ -52,6 +53,7 @@ def test_scenario_configurations_are_isolated() -> None:
     assert robbery.firearm_min_confidence == 0.02
     assert guns.firearm_min_confidence == 0.10
     assert guns.firearms_only
+    assert not guns.specific_firearms
     assert guns.firearms == {
         "firearm",
         "gun",
@@ -60,12 +62,19 @@ def test_scenario_configurations_are_isolated() -> None:
         "revolver",
         "rifle",
         "shotgun",
+        "assault_rifle",
+        "automatic_rifle",
+        "hunting_rifle",
+        "sniper_rifle",
+        "carbine",
+        "long_gun",
+        "machine_gun",
+        "submachine_gun",
     }
-    assert robbery.face_covering_for_person_prompt("person_with_face_covered") is None
-    assert (
-        robbery.face_covering_for_person_prompt("person_wearing_a_face_covering")
-        == "face_covering"
-    )
+    assert robbery.firearms == guns.firearms
+    assert robbery.face_coverings == burglary.face_coverings
+    assert robbery.face_covering_min_confidence == burglary.face_covering_min_confidence
+    assert robbery.face_covering_person_prompts == burglary.face_covering_person_prompts
     assert not any("bag" in name for name in robbery.suspicious_tools)
     assert {"knife", "baseball_bat", "crowbar", "axe", "machete", "sword"} <= (
         robbery.suspicious_tools
@@ -106,6 +115,7 @@ def test_every_prompt_class_comes_from_the_configuration(scenario: str) -> None:
         '{"door": ["door"]}',
         '{"doors": "door"}',
         '{"doors": ["front door"]}',
+        '{"weapons": ["not a class"]}',
         '{"firearm_min_confidence_percent": true}',
         '{"firearm_min_confidence_percent": null}',
         '{"firearm_min_confidence_percent": 101}',

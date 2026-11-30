@@ -99,6 +99,7 @@ def build_agent(
     output_dir: Path,
     video_name: str = "example",
     log_facts: bool = False,
+    announce_events_immediately: bool = True,
 ) -> tuple[Agent, FakePerception, FakeLogger]:
     perception = FakePerception(frames)
     logger = FakeLogger()
@@ -111,6 +112,7 @@ def build_agent(
         video_name=video_name,
         log_facts=log_facts,
         explain_event=perception.explain_event,
+        announce_events_immediately=announce_events_immediately,
     )
     return agent, perception, logger
 
@@ -158,7 +160,7 @@ def test_explains_only_confirmed_anomalies_even_when_frames_coincide(tmp_path: P
         results=[
             result,
             ReasoningResult(
-                (Anomaly("8", 1, 1, "shooting"),),
+                (Anomaly("8", 1, 1, "aiming"),),
                 (CandidateAnomaly("8", 1, 1, "Possible", "test"),),
             ),
         ],
@@ -168,8 +170,8 @@ def test_explains_only_confirmed_anomalies_even_when_frames_coincide(tmp_path: P
 
     agent.run()
 
-    assert logger.anomalies
-    assert logger.potential_anomalies
+    assert any("suspicious_tool detected:" in message for message in logger.live_output)
+    assert any("suspicious_face_covering detected:" in message for message in logger.live_output)
     assert perception.explanation_requests == [
         (0, str(tmp_path / "lime" / "Burglary1_frame_0_anomaly_1.png")),
         (1, str(tmp_path / "lime" / "Burglary1_frame_1_anomaly_2.png")),
@@ -219,14 +221,14 @@ def test_lime_runs_after_scan_and_drain_for_closed_and_final_events(tmp_path: Pa
     def drain() -> list[ReasoningResult]:
         nonlocal drained
         assert perception.has_ended()
-        assert len(logger.anomalies) == 1
+        assert len(agent._pending_explanations) == 1
         assert not calls
         drained = True
         return []
 
     def explain(frame_id: int, detection_id: str, output_path: Path) -> bool:
         assert perception.has_ended() and drained
-        assert len(logger.anomalies) == 2
+        assert len(agent._pending_explanations) in (1, 2)
         calls.append((frame_id, detection_id, output_path.name))
         return True
 
@@ -238,7 +240,7 @@ def test_lime_runs_after_scan_and_drain_for_closed_and_final_events(tmp_path: Pa
         (0, "1", "example_frame_0_anomaly_1.png"),
         (31, "2", "example_frame_31_anomaly_2.png"),
     ]
-    assert len(logger.potential_anomalies) == 1
+    assert sum(message.startswith("unknown detected:") for message in logger.live_output) == 1
 
 
 def test_potential_anomaly_does_not_prevent_later_confirmed_frame(tmp_path: Path) -> None:
@@ -333,7 +335,7 @@ def test_delayed_results_save_the_earliest_confirmed_frame(tmp_path: Path) -> No
     )
     agent.reasoner.drain = lambda: [
         ReasoningResult(
-            (Anomaly("2", 12, 12, "shooting"), Anomaly("1", 5, 5, "shooting")),
+            (Anomaly("2", 12, 12, "aiming"), Anomaly("1", 5, 5, "aiming")),
             (),
         )
     ]
@@ -367,7 +369,7 @@ def test_suspicious_only_event_does_not_generate_lime(tmp_path: Path) -> None:
         ReasoningResult((), (CandidateAnomaly("1", 4, 4, "Possible", "test"),))
     )
     agent._flush_events()
-    assert logger.potential_anomalies
+    assert logger.live_output == ["test detected: 0.1s (frame 4) - 0.1s (frame 4) | in progress"]
     assert not perception.explanation_requests
     assert not (tmp_path / "lime").exists()
 
@@ -414,21 +416,12 @@ def test_potential_and_confirmation_are_printed_in_frame_order(
 
     agent._flush_events()
 
-    assert logger.potential_anomalies == [
+    assert logger.live_output == [
         "unknown_posture detected: 4.9s (frame 146) - 4.9s (frame 146) | "
-        "reasons: unknown_posture_at_door"
-    ]
-    assert logger.anomalies == [
+        "reasons: unknown_posture_at_door | in progress",
         "thief detected: 4.9s (frame 147) - 20.0s (frame 600) | "
         "reasons: prolonged_face_covering_at_door, prolonged_posture_at_door, "
-        "unknown_posture_at_door"
-    ]
-    assert logger.output == [
-        "unknown_posture detected: 4.9s (frame 146) - 4.9s (frame 146) | "
-        "reasons: unknown_posture_at_door",
-        "thief detected: 4.9s (frame 147) - 20.0s (frame 600) | "
-        "reasons: prolonged_face_covering_at_door, prolonged_posture_at_door, "
-        "unknown_posture_at_door",
+        "unknown_posture_at_door | in progress",
     ]
 
 
@@ -445,8 +438,8 @@ def test_unconfirmed_unknown_posture_candidate_is_reported_at_flush(
 
     agent._flush_events()
 
-    assert logger.potential_anomalies == [
-        "unknown_posture detected: 0.1s (frame 4) - 0.1s (frame 4)"
+    assert logger.live_output == [
+        "unknown_posture detected: 0.1s (frame 4) - 0.1s (frame 4) | in progress"
     ]
 
 
@@ -473,8 +466,8 @@ def test_events_close_after_30_empty_frames_without_extending_the_interval(tmp_p
     agent._flush_events()
     assert logger.anomalies == [
         "suspicious_tool detected: 0.3s (frame 10) - 1.3s (frame 40)",
-        "suspicious_tool detected: 2.4s (frame 71) - 2.4s (frame 71)",
     ]
+    assert "suspicious_tool detected: 2.4s (frame 71) - 2.4s (frame 71) | in progress" in logger.live_output
     assert logger.potential_anomalies == [
         "test_candidate detected: 0.3s (frame 10) - 1.3s (frame 40)"
     ]
@@ -524,6 +517,108 @@ def test_events_are_announced_immediately_and_completed_once(tmp_path: Path) -> 
     assert [frame for frame, _ in perception.explanation_requests] == [146]
 
 
+def test_unchanged_guns_events_are_announced_once_but_each_gets_lime(tmp_path: Path) -> None:
+    agent, perception, logger = build_agent(
+        frames=[], results=[], output_dir=tmp_path, announce_events_immediately=False
+    )
+    for frame in range(72):
+        anomalies = ()
+        if frame in (0, 31):
+            anomalies = (Anomaly(f"object_{frame}", frame, frame, "aiming", ("arm",)),)
+        agent._handle_reasoning_result(ReasoningResult(anomalies, (), frame_id=frame))
+
+    agent._flush_events()
+    agent._generate_explanations()
+
+    assert logger.live_output == [
+        "aiming detected: 0.0s (frame 0) - 0.0s (frame 0) | reasons: arm",
+        "aiming detected: 1.0s (frame 31) - 1.0s (frame 31) | reasons: arm",
+    ]
+    assert [frame for frame, _ in perception.explanation_requests] == [0, 31]
+
+
+def test_default_reporting_emits_each_completed_event_once(tmp_path: Path) -> None:
+    perception = FakePerception([])
+    logger = FakeLogger()
+    agent = Agent(
+        perception=perception,
+        reasoner=FakeReasoner([]),
+        visual_language_model=FakeVlm(),
+        logger=logger,
+        output_dir=tmp_path,
+        video_name="robbery",
+        explain_event=perception.explain_event,
+    )
+    for frame in (0, 1):
+        agent._handle_reasoning_result(
+            ReasoningResult(
+                (Anomaly("1", frame, frame, "thief", ("person_with_weapon",)),),
+                (CandidateAnomaly("1", frame, frame, "Possible", "suspicious_face_covering"),),
+                frame_id=frame,
+            )
+        )
+    assert not logger.live_output
+    agent._handle_reasoning_result(ReasoningResult((), (), frame_id=31))
+    assert logger.live_output == [
+        "suspicious_face_covering detected: 0.0s (frame 0) - 0.0s (frame 1)",
+        "thief detected: 0.0s (frame 0) - 0.0s (frame 1) | reasons: person_with_weapon",
+    ]
+    agent._flush_events()
+    agent._generate_explanations()
+    assert len(perception.explanation_requests) == 1
+
+
+def test_guns_reports_only_final_ranges_for_confirmed_and_candidate_events(tmp_path: Path) -> None:
+    agent, perception, logger = build_agent(
+        frames=[], results=[], output_dir=tmp_path, announce_events_immediately=False
+    )
+    for frame in (0, 1):
+        agent._handle_reasoning_result(
+            ReasoningResult(
+                (Anomaly("gun", frame, frame, "aiming", ("arm",)),),
+                (CandidateAnomaly("gun", frame, frame, "Possible", "possible_firearm_use"),),
+                frame_id=frame,
+            )
+        )
+    agent._handle_reasoning_result(ReasoningResult((), (), frame_id=30))
+    assert not logger.live_output
+    agent._handle_reasoning_result(ReasoningResult((), (), frame_id=31))
+    assert logger.live_output == [
+        "possible_firearm_use detected: 0.0s (frame 0) - 0.0s (frame 1)",
+        "aiming detected: 0.0s (frame 0) - 0.0s (frame 1) | reasons: arm",
+    ]
+    agent._flush_events()
+    agent._generate_explanations()
+    assert len(perception.explanation_requests) == 1
+
+
+def test_new_reasons_are_reported_even_if_event_frames_do_not_change(tmp_path: Path) -> None:
+    agent, _, logger = build_agent(frames=[], results=[], output_dir=tmp_path)
+    for reason in ("first", "second"):
+        agent._handle_reasoning_result(
+            ReasoningResult((Anomaly("1", 0, 0, "aiming", (reason,)),), ())
+        )
+    agent._flush_events()
+
+    assert logger.live_output == [
+        "aiming detected: 0.0s (frame 0) - 0.0s (frame 0) | reasons: first | in progress",
+        "aiming detected: 0.0s (frame 0) - 0.0s (frame 0) | reasons: first, second",
+    ]
+
+
+def test_reordered_reasons_do_not_duplicate_an_announcement(tmp_path: Path) -> None:
+    agent, _, logger = build_agent(frames=[], results=[], output_dir=tmp_path)
+    for reasons in (("second", "first"), ("first", "second")):
+        agent._handle_reasoning_result(
+            ReasoningResult((Anomaly("1", 0, 0, "aiming", reasons),), ())
+        )
+    agent._flush_events()
+
+    assert logger.live_output == [
+        "aiming detected: 0.0s (frame 0) - 0.0s (frame 0) | reasons: second, first | in progress"
+    ]
+
+
 def test_run_announces_events_before_video_ends(tmp_path: Path) -> None:
     agent, perception, logger = build_agent(
         frames=[PerceptionFrame(0, ()), PerceptionFrame(1, ()), PerceptionFrame(2, ())],
@@ -549,8 +644,7 @@ def test_run_announces_events_before_video_ends(tmp_path: Path) -> None:
     agent.reasoner.reason = reason
     agent.run()
 
-    assert len(logger.anomalies) == 1
-    assert len(logger.potential_anomalies) == 1
+    assert len(logger.live_output) == 2
     assert len(perception.explanation_requests) == 1
 
 
@@ -575,17 +669,11 @@ def test_potentials_are_printed_before_later_confirmation(
 
     agent._flush_events()
 
-    assert logger.potential_anomalies == [
-        "outside_window detected: 3.3s (frame 99) - 3.3s (frame 99)",
-        "inside_window detected: 3.3s (frame 100) - 3.3s (frame 100)",
-        "different_entity detected: 3.3s (frame 100) - 3.3s (frame 100)",
-    ]
-    assert logger.anomalies == ["thief detected: 4.3s (frame 130) - 4.3s (frame 130)"]
-    assert logger.output == [
-        "outside_window detected: 3.3s (frame 99) - 3.3s (frame 99)",
-        "inside_window detected: 3.3s (frame 100) - 3.3s (frame 100)",
-        "different_entity detected: 3.3s (frame 100) - 3.3s (frame 100)",
-        "thief detected: 4.3s (frame 130) - 4.3s (frame 130)",
+    assert logger.live_output == [
+        "outside_window detected: 3.3s (frame 99) - 3.3s (frame 99) | in progress",
+        "inside_window detected: 3.3s (frame 100) - 3.3s (frame 100) | in progress",
+        "different_entity detected: 3.3s (frame 100) - 3.3s (frame 100) | in progress",
+        "thief detected: 4.3s (frame 130) - 4.3s (frame 130) | in progress",
     ]
 
 
@@ -634,11 +722,9 @@ def test_event_range_reports_both_frames_and_seconds(tmp_path: Path) -> None:
     )
 
     agent._flush_events()
-    assert logger.anomalies == [
-        "thief detected: 2.0s (frame 60) - 2.2s (frame 65)"
-    ]
-    assert logger.potential_anomalies == [
-        "unknown_posture detected: 2.5s (frame 75) - 2.7s (frame 80)"
+    assert logger.live_output == [
+        "thief detected: 2.0s (frame 60) - 2.2s (frame 65) | in progress",
+        "unknown_posture detected: 2.5s (frame 75) - 2.7s (frame 80) | in progress",
     ]
 
 
@@ -655,9 +741,9 @@ def test_confirmed_anomaly_reports_and_explains_first_suspicious_frame(
     agent._flush_events()
     agent._generate_explanations()
 
-    assert logger.anomalies == [
+    assert logger.live_output == [
         "thief detected: 4.9s (frame 146) - 14.8s (frame 445) | "
-        "reasons: prolonged_posture_at_door"
+        "reasons: prolonged_posture_at_door | in progress"
     ]
     assert perception.explanation_requests == [
         (146, str(tmp_path / "lime" / "example_frame_146_anomaly_1.png"))
@@ -702,8 +788,9 @@ def test_interval_collects_reasons_from_all_matching_events(tmp_path: Path) -> N
     assert logger.anomalies == [
         "thief detected: 0.0s (frame 0) - 0.0s (frame 1) | reasons: "
         "kicking_at_door, suspicious_posture_at_door",
-        "thief detected: 1.1s (frame 32) - 1.1s (frame 32) | reasons: person_with_tool_at_door",
     ]
+    assert ("thief detected: 1.1s (frame 32) - 1.1s (frame 32) | "
+            "reasons: person_with_tool_at_door | in progress") in logger.live_output
     agent._generate_explanations()
     assert [frame for frame, _ in perception.explanation_requests] == [0, 32]
 

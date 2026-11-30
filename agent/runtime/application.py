@@ -36,6 +36,7 @@ class Agent:
         video_name: str,
         log_facts: bool = False,
         explain_event: Callable[[int, str, Path], bool] | None = None,
+        announce_events_immediately: bool = False,
     ) -> None:
         self._log_facts_enabled = log_facts
         self._logger = logger
@@ -46,9 +47,11 @@ class Agent:
         self._video_name = video_name
         self._saved_event_count = 0
         self._explain_event = explain_event
+        self._announce_events_immediately = announce_events_immediately
         self._pending_explanations: deque[Anomaly] = deque()
 
         self._events: dict[tuple[str, str], Anomaly | CandidateAnomaly] = {}
+        self._initial_events: dict[tuple[str, str], Anomaly | CandidateAnomaly] = {}
         self._pending_results: dict[int, ReasoningResult] = {}
         self._next_result_frame: int | None = None
         self._confirmed_frames: dict[str, set[int]] = {}
@@ -141,8 +144,7 @@ class Agent:
         if result.frame_id is not None:
             for key, event in list(self._events.items()):
                 if result.frame_id - event.end_frame_id >= self._EVENT_GAP_FRAMES:
-                    del self._events[key]
-                    self._emit_event(event)
+                    self._close_event(key)
 
     def _receive_reasoning_result(self, result: ReasoningResult) -> None:
         if result.frame_id is None:
@@ -162,7 +164,7 @@ class Agent:
         previous = self._events.get(key)
         if previous is not None:
             if event.start_frame_id - previous.end_frame_id > self._EVENT_GAP_FRAMES:
-                self._emit_event(previous)
+                self._close_event(key)
                 previous = None
             else:
                 event = replace(
@@ -173,22 +175,38 @@ class Agent:
                     reasons=tuple(sorted(set(previous.reasons) | set(event.reasons))),
                 )
         self._events[key] = event
-        if previous is None:
+        if previous is None and self._announce_events_immediately:
+            self._initial_events[key] = event
             self._emit_event(event, in_progress=True)
 
+    def _close_event(self, key: tuple[str, str]) -> None:
+        event = self._events.pop(key)
+        initial_event = self._initial_events.pop(key, None)
+        self._emit_event(event, initial_event=initial_event)
+
     def _emit_event(
-        self, event: Anomaly | CandidateAnomaly, *, in_progress: bool = False
+        self,
+        event: Anomaly | CandidateAnomaly,
+        *,
+        in_progress: bool = False,
+        initial_event: Anomaly | CandidateAnomaly | None = None,
     ) -> None:
         if isinstance(event, Anomaly):
             message = format_anomaly(event, self._fps)
-            if in_progress:
-                message += " | in progress"
-            self._logger.anomaly(message, console=True)
+            log = self._logger.anomaly
         else:
             message = format_candidate_anomaly(event, self._fps)
+            log = self._logger.potential_anomaly
+        changed = initial_event is None or (
+            event.start_frame_id != initial_event.start_frame_id
+            or event.end_frame_id != initial_event.end_frame_id
+            or set(event.reasons) != set(initial_event.reasons)
+        )
+        if in_progress or changed:
             if in_progress:
-                message += " | in progress"
-            self._logger.potential_anomaly(message, console=True)
+                log(f"{message} | in progress", console=True)
+            else:
+                log(message, console=True)
         if not in_progress and isinstance(event, Anomaly) and self._explain_event is not None:
             self._pending_explanations.append(event)
 
@@ -217,17 +235,15 @@ class Agent:
             self._pending_explanations.popleft()
 
     def _flush_events(self) -> None:
-        events = list(self._events.values())
-        self._events.clear()
-        for event in sorted(
-            events,
+        for key in sorted(
+            self._events,
             key=lambda item: (
-                item.start_frame_id,
-                0 if isinstance(item, CandidateAnomaly) else 1,
-                item.end_frame_id,
+                self._events[item].start_frame_id,
+                0 if isinstance(self._events[item], CandidateAnomaly) else 1,
+                self._events[item].end_frame_id,
             ),
         ):
-            self._emit_event(event)
+            self._close_event(key)
 
     @property
     def _fps(self) -> float:

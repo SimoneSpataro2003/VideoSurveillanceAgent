@@ -1,17 +1,12 @@
 {
   "firearm_min_confidence_percent": 2,
-  "suspicious_tools": ["knife", "baseball_bat", "crowbar", "axe", "machete", "sword"],
-  "firearms": ["weapon", "gun", "firearm"],
-  "specific_firearms": ["pistol", "handgun", "revolver", "shotgun", "rifle"],
-  "face_coverings": ["mask", "face_mask", "balaclava", "helmet", "motorcycle_helmet", "hood", "face_covering"],
-  "face_covering_person_prompts": [
-    ["hooded person", "hood"],
-    ["person wearing a hood", "hood"],
-    ["person wearing a mask", "mask"],
-    ["person wearing a face mask", "face_mask"],
-    ["person wearing a balaclava", "balaclava"],
-    ["person wearing a helmet", "helmet"],
-    ["person wearing a motorcycle helmet", "motorcycle_helmet"],
-    ["person wearing a face covering", "face_covering"]
-  ]
+  "weapons": ["knife", "baseball_bat", "crowbar", "axe", "machete", "sword"],
+  "firearms": ["gun", "firearm"],
+  "specific_firearms": [
+    "pistol", "handgun", "revolver", "shotgun", "rifle",
+    "assault_rifle", "automatic_rifle", "hunting_rifle", "sniper_rifle",
+    "carbine", "long_gun", "machine_gun", "submachine_gun"
+  ],
+  "face_coverings": ["mask", "face_mask", "balaclava", "hood"],
+  "face_covering_min_confidence_percent": 20
 }

@@ -1,40 +1,4 @@
-% Gli oggetti sospetti escludono attualmente tutti i tipi di borse.
-% Le impostazioni di percezione sono configurate separatamente in perception.json.
-suspicious_tool_class(knife).
-suspicious_tool_class(baseball_bat).
-suspicious_tool_class(crowbar).
-suspicious_tool_class(axe).
-suspicious_tool_class(machete).
-suspicious_tool_class(sword).
-
-firearm_class(weapon).
-firearm_class(gun).
-firearm_class(firearm).
-specific_firearm_class(pistol).
-specific_firearm_class(handgun).
-specific_firearm_class(revolver).
-specific_firearm_class(shotgun).
-specific_firearm_class(rifle).
-suspicious_tool_class(Class) :- firearm_class(Class).
-suspicious_tool_class(Class) :- specific_firearm_class(Class).
-
-% Armi da fuoco e armi bianche possono identificare un ladro anche senza copertura del volto.
 weapon_class(Class) :- firearm_class(Class).
-weapon_class(Class) :- specific_firearm_class(Class).
-weapon_class(knife).
-weapon_class(baseball_bat).
-weapon_class(crowbar).
-weapon_class(axe).
-weapon_class(machete).
-weapon_class(sword).
-
-face_covering_class(mask).
-face_covering_class(face_mask).
-face_covering_class(balaclava).
-face_covering_class(helmet).
-face_covering_class(motorcycle_helmet).
-face_covering_class(hood).
-face_covering_class(face_covering).
 
 % Il centro della copertura nella regione della testa della persona costituisce una corrispondenza nello stesso frame.
 #temp wearing_face_covering(P, C) :- prompt_covering(P, C).
@@ -46,20 +10,20 @@ face_covering_class(face_covering).
 #temp person_with_weapon(PersonID) :- object(PersonID, person, _, _), person_tool_overlap(PersonID, ToolID), threat_object(ToolID), object(ToolID, Class, _, _), weapon_class(Class).
 #temp person_with_suspicious_tool_and_face_covering(PersonID) :- person_with_suspicious_tool(PersonID), wearing_face_covering(PersonID, Class), face_covering_class(Class).
 #temp thief_evidence(PersonID) :- person_with_suspicious_tool_and_face_covering(PersonID).
+#temp thief_evidence(PersonID) :- person_with_weapon(PersonID).
 
-thief(PersonID) :- thief_evidence(PersonID).
-thief(PersonID) :- person_with_weapon(PersonID).
-thief(PersonID) :- thief(PersonID) at least 1 in {1}, not untracked_frame.
+known_thief(PersonID) :- thief_evidence(PersonID).
+known_thief(PersonID) :- known_thief(PersonID) at least 1 in {1}.
+#temp previously_identified_thief(PersonID) :- known_thief(PersonID) at least 1 in {1}, object(PersonID, person, _, _).
+#temp thief(PersonID) :- thief_evidence(PersonID).
+#temp thief(PersonID) :- previously_identified_thief(PersonID).
 
-anomaly(PersonID, thief, @now) :- thief(PersonID).
+#temp anomaly(PersonID, thief, @now) :- thief(PersonID).
 #temp anomaly_reason(PersonID, thief, person_with_suspicious_tool_and_face_covering) :- anomaly(PersonID, thief, @now), person_with_suspicious_tool_and_face_covering(PersonID).
 #temp anomaly_reason(PersonID, thief, person_with_weapon) :- anomaly(PersonID, thief, @now), person_with_weapon(PersonID).
-#temp anomaly_reason(PersonID, thief, previously_identified_thief) :- anomaly(PersonID, thief, @now), thief(PersonID) at least 1 in {1}, not untracked_frame.
+#temp anomaly_reason(PersonID, thief, previously_identified_thief) :- anomaly(PersonID, thief, @now), previously_identified_thief(PersonID), not thief_evidence(PersonID).
 
-candidate_anomaly(
-    PersonID,
-    suspicious_face_covering,
-    "Possible face covering detected",
-    @now
-) :- object(PersonID, person, _, _), wearing_face_covering(PersonID, Class), face_covering_class(Class).
-#temp candidate_reason(PersonID, suspicious_face_covering, wearing_face_covering) :- candidate_anomaly(PersonID, suspicious_face_covering, _, @now).
+candidate_description(suspicious_face_covering, "Possible face covering detected").
+candidate_anomaly(PersonID, suspicious_face_covering, @now) :- object(PersonID, person, _, _), wearing_face_covering(PersonID, Class), face_covering_class(Class).
+#temp candidate_reason(PersonID, suspicious_face_covering, wearing_face_covering) :- candidate_anomaly(PersonID, suspicious_face_covering, @now).
+#temp candidate_context(Type, Description) :- candidate_anomaly(_, Type, _), candidate_description(Type, Description).

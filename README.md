@@ -28,8 +28,9 @@ no longer required.
 
 For a detailed Italian walkthrough, see [Flusso di analisi video](docs/flusso-analisi-video.md).
 
-YOLO-World and YOLO-Pose run on every frame. In Burglary, face-covering
-detections use confidence above 0.20; other detections use above 0.25. Their
+YOLO-World and YOLO-Pose run on every frame. Burglary and Robbery use the same
+face-covering classes and a confidence above 0.20. Other detections use above
+0.25 unless a firearm confidence threshold is configured. Their
 detections, bounding boxes and visible keypoints are processed by Python
 geometry and pose helpers, which emit atomic facts for DP-SR.
 Ultralytics ByteTrack associates YOLO-World person detections across frames,
@@ -46,6 +47,12 @@ can receive a new ID in successive frames; sequential numbering does not
 guarantee that a lost person will be recognized again.
 The scenario's `rules.lp` combines these facts to derive anomalies and reasons;
 some scenarios also derive geometric relationships from bounding-box facts.
+Robbery uses the same firearm classes as Guns, alongside its own non-firearm
+weapons. These classes and face coverings are defined in the perception
+configuration and emitted as facts for the rules. Its configured
+firearm confidence threshold is 2%; such a low threshold may increase false
+positives. A face covering still produces an immediate candidate in Robbery;
+it does not use Burglary's 300-frame confirmation rule.
 YOLO-Pose skeletons remain visible
 in the annotated video. As each frame is processed, the console shows the
 YOLO-World detection count, classes and IDs; the same summaries
@@ -64,8 +71,7 @@ different Burglary conditions. The latter is a pose heuristic, not proof of a ki
 
 The tracker applies only to people, not vehicles or other objects; there is no
 additional project-level deduplication. The legacy `untracked_frame` fact is
-still emitted to preserve frame-local anomaly semantics, including disabling
-thief persistence in Robbery; it does not mean that people are untracked.
+still emitted; it does not mean that people are untracked.
 Therefore `u_turn` and `wrong_way`, which require vehicle identities across
 frames, cannot be detected reliably with this pipeline.
 
@@ -88,7 +94,7 @@ interval described above. Once confirmed, the anomaly interval is reported
 retroactively from the first frame in that qualifying sequence; LIME uses that
 same starting frame.
 
-Once Burglary identifies a thief, its rules remember that person ID until the
+Once Burglary or Robbery identifies a thief, its rules remember that person ID until the
 video ends and emit `thief` whenever that ID is detected again, including away
 from the entrance. The box is red in those frames; no box is drawn while the
 person is not detected. A temporary disappearance does not erase the state if
@@ -121,6 +127,33 @@ sequence. Candidate descriptions are declared in
 the scenario rules and propagated with candidate facts; they do not enable VLM
 anomaly validation.
 
+In Guns, `aiming` is confirmed when a firearm box overlaps exactly one
+person box and a uniquely associated pose either places one wrist near the
+firearm with that arm perpendicular to the torso, or shows both arms
+perpendicular. Perpendicular means a shoulder-to-wrist vector at 90 degrees to
+the torso, within 30 degrees. A wrist is considered near the firearm within 25%
+of the torso length from its box. Both wrists, shoulders and hips must have
+reliable keypoints; the torso runs between the shoulder and hip midpoints.
+When both wrists are near the firearm and both arms are perpendicular, the
+rule does not require distinguishing which hand holds it. Otherwise, if the
+person, pose or holding wrist cannot be associated unambiguously, including
+when no person overlaps the firearm, `possible_firearm_use` is reported as a
+potential anomaly. An associated arm outside the angle range triggers neither
+event.
+This is a 2D proximity and pose heuristic: it cannot prove that a person holds
+or fires the firearm or determine depth, and a bent arm can affect the estimate. Firearm
+detections use the configured confidence threshold (10% in the Guns example).
+Guns includes additional long-gun and rifle prompts and runs YOLO-World at
+1280 pixels and YOLO-Pose at 960 pixels to improve detection of small firearms
+and arm keypoints. When a firearm overlaps one person but the arm association
+is uncertain, YOLO-Pose is retried at 864 pixels; the same confidence and
+geometry checks still apply. This increases processing cost. Overlapping
+firearm labels are deduplicated; subtype labels are model estimates and may be
+incorrect.
+The Guns rules use the firearm classes from `perception.json`, so adding or
+removing a class in its `firearms` list also changes which detections the rules
+consider firearms.
+
 Burglary uses Python geometry and pose helpers for door interactions and
 postures. Its rules also retain bounding-box geometry for compatibility; these
 checks use the door's bounding rectangle, even for a non-rectangular polygon.
@@ -133,8 +166,10 @@ rejected. Results near boundaries can therefore depend on rounding.
 
 Perception settings are loaded from `perception.json` next to the rules, or
 from `--perception-config path/to/perception.json`. Arrays include `detectable`,
-`suspicious_tools`, `firearms`, `specific_firearms`, `face_coverings`, `doors`
-and `face_covering_person_prompts`; class names are lowercase atoms. The rules
+`suspicious_tools`, `weapons`, `firearms`, `specific_firearms`, `face_coverings`,
+`doors`, and `face_covering_person_prompts`; class names are lowercase atoms.
+Configured `weapons` and firearms also count as `suspicious_tools`; other
+`suspicious_tools` need not count as weapons. The rules
 separately define which classes and relationships are anomalous. Custom rules
 must consume the emitted `object_bbox`, `person_bbox`, `face_bbox`, `area_edge`,
 `pose_bbox`, `pose_keypoint` and other relevant facts, and handle
@@ -156,10 +191,9 @@ previous runs are not removed.
 
 After all frames and DP-SR results have been processed, the agent reads the first
 frame of each confirmed anomaly directly from the video and uses LIME to explain
-the YOLO-World detection associated with the event ID. Anomalies and potential
-anomalies are reported as soon as DP-SR returns them, marked `in progress`, and
-again with their final interval and reasons when the interval closes. Potential
-anomalies do not produce LIME images. The
+the YOLO-World detection associated with the event ID. By default, each confirmed or
+potential interval is reported once, when it closes, with its final range and
+reasons; it is not announced immediately. Potential anomalies do not produce LIME images. The
 PNG is saved in `outputs/lime/`; its filename includes the frame, category and
 event number so simultaneous events do not overwrite each other. No separate
 event frame or LIME JSON is saved.
@@ -175,6 +209,8 @@ a detection of the same class whose box has intersection over union (IoU) of
 at least 0.5 with the original box, or zero if none matches. If the event ID
 does not identify a YOLO detection in that frame, or the detection is not found
 again in the source frame, the agent reports that no explanation is available.
+In Guns, LIME uses the same 1280-pixel YOLO-World input size as the original
+firearm detection.
 
 This explains a local approximation of YOLO-World's detection score, not
 YOLO-Pose, posture, the DP-SR rule, or the cause of the anomaly. DP-SR supplies

@@ -331,6 +331,9 @@ def test_person_at_entrance_fact_drives_unknown_posture_without_bounding_boxes()
     assert [(candidate.id, candidate.reasons) for candidate in candidates(result, "unknown_posture")] == [
         ("1", ("unknown_posture_at_door",))
     ]
+    candidate = candidates(result, "unknown_posture")[0]
+    assert candidate.description == "A person at the entrance has an unknown posture"
+    assert (candidate.start_frame_id, candidate.end_frame_id) == (0, 0)
 
 
 def test_face_and_posture_use_independent_durations_and_gaps() -> None:

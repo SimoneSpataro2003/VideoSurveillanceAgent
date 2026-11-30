@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -57,7 +58,7 @@ class VlmInputSaverTests(unittest.TestCase):
             self.assertFalse((Path(tmp_dir) / "vlm_input").exists())
 
     def test_save_frames_uses_existing_directory_format(self) -> None:
-        logger = FakeLogger()
+        logger = mock.Mock(spec=FakeLogger)
         with tempfile.TemporaryDirectory() as tmp_dir:
             saver = VlmInputSaver(
                 output_dir=tmp_dir,
@@ -73,6 +74,25 @@ class VlmInputSaverTests(unittest.TestCase):
 
             self.assertTrue((event_dir / "frame_0000.jpg").exists())
             self.assertTrue((event_dir / "frame_0001.jpg").exists())
+            logger.vlm_input.assert_called_once_with(
+                f"saved_input={event_dir}", console=False
+            )
+
+    def test_save_failure_logs_warning_without_raising(self) -> None:
+        logger = mock.Mock(spec=FakeLogger)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            saver = VlmInputSaver(
+                output_dir=tmp_dir,
+                vlm_input_mode="frames",
+                enabled=True,
+                logger=logger,
+            )
+            with mock.patch.object(saver, "_save_frames", side_effect=RuntimeError("write failed")):
+                saver.save(make_candidate(), make_clip())
+
+        logger.warning.assert_called_once_with(
+            "source=vlm save_input_error=write failed", console=True
+        )
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # Flusso di analisi video
 
 Questa guida descrive il percorso dei dati nella pipeline utilizzata dalla CLI.
-L'esempio concreto è lo scenario Burglary, con un approfondimento su Burglary2.
+Gli esempi concreti riguardano Burglary2 e lo scenario Guns con Guns4.
 
 ```text
 Video
@@ -45,9 +45,13 @@ OpenCV legge un frame del video e lo passa a:
 - **YOLO-World**, che restituisce classi, confidenze e bounding box;
 - **YOLO-Pose**, che restituisce box e keypoint del corpo.
 
-YOLO-World usa in Burglary una soglia di confidenza superiore a 0,20 per le
-coperture del volto, configurabile con `face_covering_min_confidence_percent`;
-le altre classi e YOLO-Pose mantengono la soglia 0,25. ByteTrack associa le
+YOLO-World usa in Burglary e Robbery le stesse classi di copertura del volto e
+una soglia di confidenza superiore a 0,20, configurabile con
+`face_covering_min_confidence_percent`. In Robbery il candidato rimane
+immediato: non si applica la soglia temporale di Burglary. Le altre classi e
+YOLO-Pose mantengono la soglia 0,25, salvo una soglia dedicata alle armi
+configurata per lo scenario. In Robbery questa è il 2%: rilevazioni così
+incerte possono aumentare i falsi positivi. ByteTrack associa le
 rilevazioni di persone tra frame. Il progetto assegna alle persone ID numerici
 progressivi; oggetti e pose hanno ID distinti, come `object_1` e `pose_1`.
 Un ID persona può cambiare se il tracciamento viene perso; una rilevazione non
@@ -197,7 +201,9 @@ precedente, non da una nuova azione osservata.
 Se la persona non viene rilevata, in quei frame non c'è una box da colorare;
 se ricompare con lo stesso ID, l'anomalia riprende. Un nuovo ID non eredita lo
 stato. Un errore del tracker nell'assegnazione dell'ID può comunque attribuire
-l'etichetta alla persona sbagliata. Questa persistenza è specifica di Burglary.
+l'etichetta alla persona sbagliata. Anche Robbery mantiene l'ID del ladro fino
+alla fine del video e lo segnala di nuovo quando viene rilevato, con il motivo
+`previously_identified_thief` in assenza di nuove evidenze.
 
 ### Esempio: Burglary2
 
@@ -216,6 +222,70 @@ essere ambigua e la regola considera sufficiente la presenza di una postura
 sospetta. Questi numeri descrivono quella specifica esecuzione, non sono
 garantiti per ogni configurazione o esecuzione.
 
+### Esempio: Guns4
+
+Per analizzare il video con la configurazione Guns:
+
+```bash
+uv run python agent.py --scenario docs/examples/guns --video-path docs/examples/guns/Guns4.mp4
+```
+
+La CLI carica [perception.json](examples/guns/perception.json) e
+[rules.lp](examples/guns/rules.lp) di Guns. Le classi nell'elenco `firearms`
+sono richieste a YOLO-World e diventano fatti `firearm_class`: non serve
+duplicarle nelle regole. La soglia configurata per le armi è il 10%.
+Guns non richiede una porta e non usa Gemini per classificare le anomalie.
+
+Per ogni arma rilevata, la percezione verifica che la sua box intersechi quella
+di **una sola persona**, anche solo parzialmente, e che la posa sia associabile
+in modo univoco. Con keypoint affidabili, confronta il vettore spalla-polso con
+il vettore tra i centri di spalle e anche: l'angolo deve essere tra **60° e
+120°**, estremi inclusi. Il polso deve essere vicino alla box dell'arma, entro
+il 25% della lunghezza del busto.
+
+Se un solo polso è vicino, viene valutato il suo braccio; se entrambi sono
+vicini, basta che entrambi i bracci siano perpendicolari. Quando l'associazione
+è incerta, YOLO-Pose viene riprovato a una diversa risoluzione, mantenendo le
+stesse verifiche. La stima è in 2D: vicinanza e postura non dimostrano che
+l'arma sia impugnata o che sia stato sparato un colpo.
+
+In una prova su frame campionati di Guns4 a 30 FPS, al frame 150 (5,0 s)
+sono stati prodotti, tra gli altri, questi fatti:
+
+```prolog
+object(object_3,submachine_gun,675,188)
+firearm_class(submachine_gun)
+threat_object(object_3)
+firearm_arm_unresolved(object_3)
+```
+
+DP-SR ha restituito la sospetta `possible_firearm_use`, con motivo
+`firearm_arm_unresolved`: la sola rilevazione dell'arma non bastava a
+confermare la posizione del braccio. Al frame 270 (9,0 s), nella stessa prova,
+la percezione ha prodotto:
+
+```prolog
+object(object_6,firearm,712,164)
+firearm_class(firearm)
+threat_object(object_6)
+firearm_held_perpendicular(object_6,1,right)
+```
+
+DP-SR ha quindi confermato `aiming` per `object_6`, con motivo
+`firearm_held_perpendicular_to_torso`. Basta **un frame**: non è prevista una
+soglia temporale come in Burglary. Se entrambi i bracci soddisfano la
+condizione, il fatto è `firearm_both_arms_perpendicular` e il motivo è
+`both_arms_perpendicular_to_torso`. Se invece il braccio associato è
+identificato ma non è perpendicolare, non si produce né `aiming` né
+`possible_firearm_use` per quell'arma.
+
+Questi risultati e ID derivano da una prova su frame non consecutivi, non da
+una scansione completa: gli ID degli oggetti sono locali al frame e possono
+cambiare in un'altra esecuzione. Rilevazioni, associazioni e classificazione
+del tipo di arma restano approssimative. Come negli altri scenari, solo gli
+eventi confermati producono LIME, sul primo frame dell'intervallo aggregato;
+l'immagine spiega la rilevazione YOLO dell'arma, non la posa o la regola.
+
 ## 6. Risposte, intervalli e fine della scansione
 
 DP-SR scrive le risposte JSON sul proprio output.
@@ -225,10 +295,10 @@ DP-SR scrive le risposte JSON sul proprio output.
 risultati ricevuti e raggruppa gli eventi per categoria e tipo: un intervallo
 può quindi comprendere più persone e motivi.
 
-Alla prima rilevazione di un evento, l'agente stampa l'intervallo noto e i
-motivi con `in progress`. Un intervallo si chiude dopo 30 frame senza nuove
-rilevazioni di quel tipo, oppure alla fine del video: l'agente stampa allora
-l'intervallo definitivo con tutti i motivi. Per un'anomalia confermata accoda
+Un intervallo si chiude dopo 30 frame senza nuove rilevazioni di quel tipo,
+oppure alla fine del video: per tutti gli scenari, l'agente stampa una sola
+volta l'intervallo definitivo con tutti i motivi. La segnalazione non è quindi
+immediata. Per un'anomalia confermata accoda
 il riferimento all'evento, senza eseguire LIME in quel momento. Le anomalie
 sospette sono segnalate ma non vengono accodate.
 

@@ -240,11 +240,7 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
                 ),
                 _no_cleanup_required,
             )
-        try:
-            uploaded_file = self._client.files.upload(file=str(path))
-            uploaded_file = self._wait_for_uploaded_file(uploaded_file)
-        except Exception as exc:
-            raise RuntimeError(f"Gemini video upload failed: {exc}") from exc
+        uploaded_file = self._upload_video(str(path))
         file_uri = getattr(uploaded_file, "uri", None)
         if not isinstance(file_uri, str) or not file_uri.strip():
             raise RuntimeError("Gemini uploaded video did not return a valid file URI")
@@ -392,11 +388,7 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
                 "google-genai is not installed. Install it to use the Gemini VLM backend."
             )
 
-        try:
-            uploaded_file = self._client.files.upload(file=video_path)
-            uploaded_file = self._wait_for_uploaded_file(uploaded_file)
-        except Exception as exc:
-            raise RuntimeError(f"Gemini video upload failed: {exc}") from exc
+        uploaded_file = self._upload_video(video_path)
 
         file_uri = getattr(uploaded_file, "uri", None)
         mime_type = getattr(uploaded_file, "mime_type", None) or VIDEO_MIME_TYPE
@@ -414,6 +406,13 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
             ),
             cleanup,
         )
+
+    def _upload_video(self, video_path: str) -> Any:
+        try:
+            uploaded_file = self._client.files.upload(file=video_path)
+            return self._wait_for_uploaded_file(uploaded_file)
+        except Exception as exc:
+            raise RuntimeError(f"Gemini video upload failed: {exc}") from exc
 
     def _write_temp_video(self, clip: ExtractedClip) -> str:
         """Write an extracted clip to a temporary MP4 file.

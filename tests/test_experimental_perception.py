@@ -18,6 +18,7 @@ from agent.reasoning.config import DpSrConfig
 from agent.reasoning.reasoner import DpSrReasoner
 from agent.runtime.application import Agent
 from agent.vision.experimental import ExperimentalPerception, _Detection, load_experimental_areas
+from agent.vision.pose import PoseAnalyzer
 from agent.vision.vocabulary import ScenarioVocabulary
 
 
@@ -75,7 +76,7 @@ def vocabulary() -> ScenarioVocabulary:
 
 def create_perception(
     tmp_path: Path, *, detected_door: bool = True, areas: list[Area] | None = None,
-    factory=None, frame_count: int = 2,
+    factory=None, frame_count: int = 2, scenario_vocabulary: ScenarioVocabulary | None = None,
 ):
     source = tmp_path / "input.mp4"
     video(source, frame_count)
@@ -88,10 +89,306 @@ def create_perception(
          mock.patch("agent.vision.experimental.YOLO", return_value=pose):
         perception = ExperimentalPerception(
             video_path=source, output_path=tmp_path / "output.mp4", model_path="world.pt",
-            device="cpu", vocabulary=vocabulary(), areas=areas or [], logger=mock.Mock(),
+            device="cpu", vocabulary=scenario_vocabulary or vocabulary(), areas=areas or [], logger=mock.Mock(),
             door_locator_factory=factory,
         )
     return perception, world, pose
+
+
+@pytest.mark.parametrize("both_arms", [False, True])
+def test_guns_uses_person_and_holding_arm_in_perception(tmp_path: Path, both_arms: bool) -> None:
+    guns = ScenarioVocabulary.from_config_file(
+        Path(__file__).resolve().parents[1] / "docs/examples/guns/perception.json"
+    )
+    perception, world, pose = create_perception(tmp_path, scenario_vocabulary=guns)
+    detection, pose_result = results()
+    gun_box = [90, 35, 100, 45] if both_arms else [76, 25, 84, 35]
+    detection.boxes.xyxy = torch.tensor([[10, 10, 95, 95], gun_box], dtype=torch.float32)
+    detection.boxes.cls = torch.tensor([0, 1])
+    detection.boxes.conf = torch.tensor([0.9, 0.15])
+    detection.names = {0: "person", 1: "pistol"}
+    for joint, point in {
+        5: (40, 30), 6: (50, 30),
+        9: (85, 44) if both_arms else (80, 44),
+        10: (90, 30) if both_arms else (50, 65),
+        11: (40, 70), 12: (50, 70),
+    }.items():
+        pose_result.keypoints.xy[0, joint] = torch.tensor(point)
+        pose_result.keypoints.conf[0, joint] = 0.9
+    world.predict.return_value = [detection]
+    pose.predict.return_value = [pose_result]
+    try:
+        frame = perception.next_frame()
+    finally:
+        perception.close()
+
+    assert "person" in world.set_classes.call_args.args[0]
+    assert {"assault rifle", "hunting rifle", "submachine gun"} <= set(
+        world.set_classes.call_args.args[0]
+    )
+    assert world.predict.call_args.kwargs["conf"] == 0.1
+    assert world.predict.call_args.kwargs["imgsz"] == 1280
+    assert pose.predict.call_args.kwargs["imgsz"] == 960
+    expected_fact = (
+        "firearm_both_arms_perpendicular(object_1,1)" if both_arms
+        else "firearm_held_perpendicular(object_1,1,left)"
+    )
+    assert expected_fact in frame.facts
+    assert "firearm_arm_unresolved(object_1)" not in frame.facts
+
+    logger = EventLogger(str(tmp_path / "reasoner.log"))
+    reasoner = DpSrReasoner(
+        config=DpSrConfig(
+            rules_path=Path(__file__).resolve().parents[1] / "docs/examples/guns/rules.lp",
+            read_timeout_s=0.02,
+            startup_timeout_s=10.0,
+            dpsr_debug=False,
+        ),
+        logger=logger,
+    )
+    try:
+        reasoner.connect()
+        outputs = reasoner.reason(frame)
+        outputs.extend(reasoner.drain(max_idle_wait_s=2.0))
+    finally:
+        reasoner.close()
+        logger.close()
+    anomalies = [anomaly for output in outputs for anomaly in output.anomalies]
+    reason = (
+        "both_arms_perpendicular_to_torso" if both_arms
+        else "firearm_held_perpendicular_to_torso"
+    )
+    assert [(a.id, a.type, a.reasons) for a in anomalies] == [("object_1", "aiming", (reason,))]
+    assert not [candidate for output in outputs for candidate in output.candidate_anomalies]
+
+
+def test_firearm_arm_requires_unique_visible_holding_wrist_and_correct_angle() -> None:
+    points = np.zeros((17, 2), dtype=float)
+    points[5], points[6] = (40, 30), (50, 30)
+    points[11], points[12] = (40, 70), (50, 70)
+    points[9], points[10] = (80, 30), (50, 65)
+    confidence = np.ones(17)
+    gun = (76.0, 25.0, 84.0, 35.0)
+    assert PoseAnalyzer.firearm_arm(gun, points, confidence) == ("left", True)
+
+    points[9], points[10] = (40, 65), (80, 30)
+    assert PoseAnalyzer.firearm_arm((36, 60, 44, 70), points, confidence) == ("left", False)
+    points[9], points[10] = (80, 30), (80, 30)
+    assert PoseAnalyzer.firearm_arm(gun, points, confidence) == ("both", True)
+    assert PoseAnalyzer.firearm_arm((0, 0, 5, 5), points, confidence) is None
+    points[10] = (80, 70)
+    assert PoseAnalyzer.firearm_arm((76, 25, 84, 70), points, confidence) is None
+    points[10] = (50, 65)
+    confidence[10] = 0.1
+    assert PoseAnalyzer.firearm_arm(gun, points, confidence) is None
+    confidence[10] = float("nan")
+    assert PoseAnalyzer.firearm_arm(gun, points, confidence) is None
+
+
+def test_firearm_arm_angle_respects_30_degree_tolerance() -> None:
+    points = np.zeros((17, 2), dtype=np.float32)
+    points[5], points[6] = (40, 30), (50, 30)
+    points[11], points[12] = (40, 70), (50, 70)
+    points[10] = (50, 65)
+    for direction in (-1, 1):
+        for degrees, expected in (
+            (-31, False), (-30, True), (-20, True),
+            (0, True), (20, True), (30, True), (31, False),
+        ):
+            radians = np.radians(degrees)
+            points[9] = (40 + direction * 40 * np.cos(radians), 30 + 40 * np.sin(radians))
+            x, y = points[9]
+            assert PoseAnalyzer.firearm_arm(
+                (x - 2, y - 2, x + 2, y + 2), points, np.ones(17)
+            ) == ("left", expected)
+
+
+def test_both_arms_must_satisfy_30_degree_tolerance() -> None:
+    points = np.zeros((17, 2), dtype=float)
+    points[5], points[6] = (40, 30), (50, 30)
+    points[11], points[12] = (40, 70), (50, 70)
+    points[9] = (80, 30)
+    for degrees, expected in (
+        (-31, None), (-30, ("both", True)),
+        (30, ("both", True)), (31, None),
+    ):
+        radians = np.radians(degrees)
+        points[10] = (50 + 40 * np.cos(radians), 30 + 40 * np.sin(radians))
+        x1 = min(points[9, 0], points[10, 0]) - 2
+        y1 = min(points[9, 1], points[10, 1]) - 2
+        x2 = max(points[9, 0], points[10, 0]) + 2
+        y2 = max(points[9, 1], points[10, 1]) + 2
+        assert PoseAnalyzer.firearm_arm(
+            (x1, y1, x2, y2), points, np.ones(17)
+        ) == expected
+
+
+def test_firearm_pose_facts_treat_ambiguous_associations_as_unresolved() -> None:
+    perception = ExperimentalPerception.__new__(ExperimentalPerception)
+    perception._vocabulary = ScenarioVocabulary.from_config_file(
+        Path(__file__).resolve().parents[1] / "docs/examples/guns/perception.json"
+    )
+    _, pose = results()
+    for joint, point in {
+        5: (40, 30), 6: (50, 30), 9: (80, 30), 10: (50, 65),
+        11: (40, 70), 12: (50, 70),
+    }.items():
+        pose.keypoints.xy[0, joint] = torch.tensor(point)
+        pose.keypoints.conf[0, joint] = 0.9
+    firearm = _Detection("object_1", "pistol", 0.9, (76, 25, 84, 35))
+    person = _Detection(1, "person", 0.9, (10, 10, 95, 95))
+    other_overlapping = _Detection(2, "person", 0.9, (75, 20, 95, 90))
+    other_pose_match = _Detection(2, "person", 0.9, (30, 20, 60, 90))
+    unresolved = ["firearm_arm_unresolved(object_1)"]
+    assert perception._firearm_pose_facts(pose, [firearm]) == unresolved
+    assert perception._firearm_pose_facts(pose, [person, other_overlapping, firearm]) == unresolved
+    assert perception._firearm_pose_facts(pose, [person, other_pose_match, firearm]) == unresolved
+
+    pose.keypoints.xy[0, 10] = torch.tensor((80, 30))
+    assert perception._firearm_pose_facts(pose, [person, other_overlapping, firearm]) == unresolved
+    pose.keypoints.xy = torch.cat((pose.keypoints.xy, pose.keypoints.xy))
+    pose.keypoints.conf = torch.cat((pose.keypoints.conf, pose.keypoints.conf))
+    assert perception._firearm_pose_facts(pose, [person, firearm]) == unresolved
+    pose.keypoints = None
+    assert perception._firearm_pose_facts(pose, [person, firearm]) == unresolved
+
+
+@pytest.mark.parametrize("fallback_resolves", [False, True])
+def test_guns_retries_uncertain_arm_pose_at_alternate_scale(
+    tmp_path: Path, fallback_resolves: bool,
+) -> None:
+    guns = ScenarioVocabulary.from_config_file(
+        Path(__file__).resolve().parents[1] / "docs/examples/guns/perception.json"
+    )
+    perception, world, pose = create_perception(tmp_path, scenario_vocabulary=guns)
+    detection, primary = results()
+    _, fallback = results()
+    detection.boxes.xyxy = torch.tensor([[10, 10, 95, 95], [76, 25, 84, 35]], dtype=torch.float32)
+    detection.boxes.cls = torch.tensor([0, 1])
+    detection.boxes.conf = torch.tensor([0.9, 0.9])
+    detection.names = {0: "person", 1: "rifle"}
+    for result in (primary, fallback):
+        for joint, point in {
+            5: (40, 30), 6: (50, 30), 9: (80, 30), 10: (50, 65),
+            11: (40, 70), 12: (50, 70),
+        }.items():
+            result.keypoints.xy[0, joint] = torch.tensor(point)
+            result.keypoints.conf[0, joint] = 0.9
+    primary.keypoints.conf[0, 9] = 0.1
+    if not fallback_resolves:
+        fallback.keypoints.conf[0, 9] = 0.1
+    world.predict.return_value = [detection]
+    pose.predict.side_effect = [[primary], [fallback]]
+    try:
+        frame = perception.next_frame()
+    finally:
+        perception.close()
+    assert [call.kwargs["imgsz"] for call in pose.predict.call_args_list] == [960, 864]
+    assert ("firearm_held_perpendicular(object_1,1,left)" in frame.facts) == fallback_resolves
+    assert ("firearm_arm_unresolved(object_1)" in frame.facts) != fallback_resolves
+
+
+def test_guns_does_not_retry_a_confident_non_perpendicular_arm(tmp_path: Path) -> None:
+    guns = ScenarioVocabulary.from_config_file(
+        Path(__file__).resolve().parents[1] / "docs/examples/guns/perception.json"
+    )
+    perception, world, pose = create_perception(tmp_path, scenario_vocabulary=guns)
+    detection, pose_result = results()
+    detection.boxes.xyxy = torch.tensor([[10, 10, 95, 95], [36, 60, 44, 70]], dtype=torch.float32)
+    detection.boxes.cls = torch.tensor([0, 1])
+    detection.boxes.conf = torch.tensor([0.9, 0.9])
+    detection.names = {0: "person", 1: "rifle"}
+    for joint, point in {
+        5: (40, 30), 6: (50, 30), 9: (40, 65), 10: (80, 30),
+        11: (40, 70), 12: (50, 70),
+    }.items():
+        pose_result.keypoints.xy[0, joint] = torch.tensor(point)
+        pose_result.keypoints.conf[0, joint] = 0.9
+    world.predict.return_value = [detection]
+    pose.predict.return_value = [pose_result]
+    try:
+        frame = perception.next_frame()
+    finally:
+        perception.close()
+    assert pose.predict.call_count == 1
+    assert not any(fact.startswith(("firearm_held_", "firearm_both_", "firearm_arm_")) for fact in frame.facts)
+
+
+def test_guns_firearm_confidence_does_not_lower_person_threshold(tmp_path: Path) -> None:
+    guns = ScenarioVocabulary.from_config_file(
+        Path(__file__).resolve().parents[1] / "docs/examples/guns/perception.json"
+    )
+    perception, world, _ = create_perception(tmp_path, scenario_vocabulary=guns)
+    detection, _ = results()
+    detection.boxes.xyxy = torch.tensor([
+        [10, 10, 95, 95], [76, 25, 84, 35], [60, 25, 70, 35],
+    ], dtype=torch.float32)
+    detection.boxes.cls = torch.tensor([0, 1, 1])
+    detection.boxes.conf = torch.tensor([0.24, 0.15, 0.09])
+    detection.names = {0: "person", 1: "pistol"}
+    world.predict.return_value = [detection]
+    try:
+        frame = perception.next_frame()
+    finally:
+        perception.close()
+    assert "object(object_1,pistol,80,30)" in frame.facts
+    assert "firearm_arm_unresolved(object_1)" in frame.facts
+    assert not any(f.startswith("object(1,person,") for f in frame.facts)
+    assert not any("pistol,65,30" in f for f in frame.facts)
+
+
+def test_robbery_uses_configured_firearm_threshold_without_lowering_other_thresholds(
+    tmp_path: Path,
+) -> None:
+    robbery = ScenarioVocabulary.from_config_file(
+        Path(__file__).resolve().parents[1] / "docs/examples/robbery/perception.json"
+    )
+    perception, world, _ = create_perception(tmp_path, scenario_vocabulary=robbery)
+    detection, _ = results()
+    detection.boxes.xyxy = torch.tensor([
+        [10, 10, 95, 95], [40, 35, 55, 45], [60, 25, 70, 35],
+        [20, 12, 30, 20], [70, 10, 90, 90], [35, 50, 55, 60],
+    ], dtype=torch.float32)
+    detection.boxes.cls = torch.tensor([0, 1, 1, 2, 0, 3])
+    detection.boxes.conf = torch.tensor([0.9, 0.03, 0.019, 0.21, 0.24, 0.24])
+    detection.names = {0: "person", 1: "pistol", 2: "mask", 3: "knife"}
+    world.predict.return_value = [detection]
+    try:
+        frame = perception.next_frame()
+    finally:
+        perception.close()
+    assert world.predict.call_args.kwargs["conf"] == 0.02
+    assert "weapon_class(knife)" in frame.facts
+    assert "firearm_class(pistol)" in frame.facts
+    assert "face_covering_class(mask)" in frame.facts
+    assert "object(object_1,pistol,48,40)" in frame.facts
+    assert "person_tool_overlap(1,object_1)" in frame.facts
+    assert "person_face_covering(1,mask)" in frame.facts
+    assert not any("pistol,65,30" in fact or ",knife," in fact for fact in frame.facts)
+    assert sum(",person," in fact for fact in frame.facts if fact.startswith("object(")) == 1
+
+
+def test_guns_deduplicates_overlapping_firearm_labels_but_keeps_distinct_boxes(tmp_path: Path) -> None:
+    guns = ScenarioVocabulary.from_config_file(
+        Path(__file__).resolve().parents[1] / "docs/examples/guns/perception.json"
+    )
+    perception, world, _ = create_perception(tmp_path, scenario_vocabulary=guns)
+    detection, _ = results()
+    detection.boxes.xyxy = torch.tensor([
+        [10, 10, 95, 95], [40, 35, 75, 45], [42, 36, 74, 44], [10, 70, 30, 80],
+    ], dtype=torch.float32)
+    detection.boxes.cls = torch.tensor([0, 1, 2, 1])
+    detection.boxes.conf = torch.tensor([0.9, 0.4, 0.8, 0.3])
+    detection.names = {0: "person", 1: "rifle", 2: "submachine gun"}
+    world.predict.return_value = [detection]
+    try:
+        frame = perception.next_frame()
+    finally:
+        perception.close()
+    assert "object(1,person,52,52)" in frame.facts
+    assert "object(object_1,submachine_gun,58,40)" in frame.facts
+    assert "object(object_2,rifle,20,75)" in frame.facts
+    assert sum(f.startswith("threat_object(") for f in frame.facts) == 2
 
 
 def test_person_tracking_preserves_other_detection_and_pose_facts(tmp_path: Path) -> None:
@@ -132,6 +429,8 @@ def test_person_tracking_preserves_other_detection_and_pose_facts(tmp_path: Path
     assert not any(fact.startswith("face_bbox(object_") for fact in second.facts)
     assert "person_face_covering(1,mask)" in second.facts
     assert world.predict.call_count == pose.predict.call_count == 2
+    assert "imgsz" not in world.predict.call_args.kwargs
+    assert "imgsz" not in pose.predict.call_args.kwargs
     world.track.assert_not_called()
     pose.track.assert_not_called()
 
@@ -223,6 +522,28 @@ def test_explain_event_selects_detection_for_frame_and_track_id(tmp_path: Path) 
             explainer.return_value.explain.side_effect = OSError("read failed")
             with pytest.raises(OSError, match="read failed"):
                 perception.explain_event(0, "42", output)
+    finally:
+        perception.close()
+
+
+def test_guns_explanation_uses_firearm_detection_resolution(tmp_path: Path) -> None:
+    guns = ScenarioVocabulary.from_config_file(
+        Path(__file__).resolve().parents[1] / "docs/examples/guns/perception.json"
+    )
+    perception, world, _ = create_perception(tmp_path, scenario_vocabulary=guns)
+    detection, _ = results()
+    detection.boxes.xyxy = torch.tensor([[35, 40, 55, 60]], dtype=torch.float32)
+    detection.boxes.cls = torch.tensor([0])
+    detection.boxes.conf = torch.tensor([0.3])
+    detection.names = {0: "rifle"}
+    world.predict.return_value = [detection]
+    try:
+        perception.next_frame()
+        with mock.patch("agent.vision.experimental.LimeDetectionExplainer") as explainer:
+            explainer.return_value.explain.return_value = True
+            assert perception.explain_event(0, "object_1", tmp_path / "explanation.png")
+            explainer.assert_called_once_with(world, "cpu", image_size=1280)
+            assert explainer.return_value.explain.call_args.args[1].class_name == "rifle"
     finally:
         perception.close()
 

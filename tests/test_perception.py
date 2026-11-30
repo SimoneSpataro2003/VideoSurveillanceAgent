@@ -605,9 +605,9 @@ class TestPerceptionPipeline:
         assert "object(1,person,200,250)" in frame.facts
         assert "object(2,handgun,370,150)" in frame.facts
         assert "threat_object(2)" in frame.facts
-        assert not any("firearm" in fact for fact in frame.facts)
-        assert not any("cup" in fact for fact in frame.facts)
-        assert not any("crowbar" in fact for fact in frame.facts)
+        assert not any(fact.startswith("object(") and ",firearm," in fact for fact in frame.facts)
+        assert not any(fact.startswith("object(") and ",cup," in fact for fact in frame.facts)
+        assert not any(fact.startswith("object(") and ",crowbar," in fact for fact in frame.facts)
         call = perception._model.track_calls[0]
         assert call["conf"] == min(
             firearm_confidence,
@@ -668,7 +668,7 @@ class TestPerceptionPipeline:
         assert "threat_object(2)" in frame.facts
         assert "object_bbox(2,390000,344000,466000,396000)" in frame.facts
         assert not any(fact.startswith("person_tool_overlap(") for fact in frame.facts)
-        assert not any("firearm" in fact for fact in frame.facts)
+        assert not any(fact.startswith("object(") and ",firearm," in fact for fact in frame.facts)
 
     def test_burglary_firearm_threshold_does_not_apply_to_a_non_firearm(self):
         perception = Perception.__new__(Perception)

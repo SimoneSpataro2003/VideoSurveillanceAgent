@@ -161,6 +161,32 @@ def test_main_loads_scenario_perception_not_rules(tmp_path: Path) -> None:
     assert vocabulary.suspicious_tools == {"hammer"}
 
 
+@pytest.mark.parametrize(
+    "scenario,rules",
+    [("guns", "guns"), ("burglary", "burglary"), ("robbery", "robbery"),
+     ("guns", "burglary"), ("burglary", "guns")],
+)
+def test_scenarios_use_default_event_reporting(
+    tmp_path: Path, scenario: str, rules: str
+) -> None:
+    examples = Path(__file__).resolve().parents[1] / "docs" / "examples"
+    video = tmp_path / "input.mp4"
+    video.touch()
+    with mock.patch("agent.logging.events.EventLogger"), \
+         mock.patch("agent.reasoning.reasoner.DpSrReasoner"), \
+         mock.patch("agent.vision.experimental.ExperimentalPerception"), \
+         mock.patch("agent.vlm.VisualReasoner"), \
+         mock.patch("agent.runtime.application.Agent") as agent:
+        assert main([
+            "--scenario", str(examples / scenario),
+            "--rules", str(examples / rules / "rules.lp"),
+            "--video-path", str(video), "--yolo-device", "cpu",
+            "--output-dir", str(tmp_path / "output"),
+        ]) == 0
+
+    assert "announce_events_immediately" not in agent.call_args.kwargs
+
+
 def test_quick_start_uses_independent_frame_pipeline(tmp_path: Path) -> None:
     scenario = tmp_path / "scenario"
     scenario.mkdir()

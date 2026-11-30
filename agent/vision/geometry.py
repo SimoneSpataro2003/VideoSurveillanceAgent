@@ -23,6 +23,20 @@ def boxes_intersect(first: tuple[float, float, float, float] | list[float], seco
     )
 
 
+def firearm_boxes_duplicate(first: Sequence[float], second: Sequence[float]) -> bool:
+    intersection = max(min(first[2], second[2]) - max(first[0], second[0]), 0.0) * max(
+        min(first[3], second[3]) - max(first[1], second[1]), 0.0
+    )
+    first_area = max(first[2] - first[0], 0.0) * max(first[3] - first[1], 0.0)
+    second_area = max(second[2] - second[0], 0.0) * max(second[3] - second[1], 0.0)
+    union = first_area + second_area - intersection
+    smaller_area = min(first_area, second_area)
+    return (
+        (union > 0 and intersection / union >= 0.5)
+        or (smaller_area > 0 and intersection / smaller_area >= 0.8)
+    )
+
+
 def box_overlaps_area(area: Polygon, xyxy: tuple[float, float, float, float] | list[float]) -> bool:
     x1, y1, x2, y2 = xyxy
     if x1 >= x2 or y1 >= y2:

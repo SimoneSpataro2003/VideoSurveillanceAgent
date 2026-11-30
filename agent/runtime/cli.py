@@ -141,16 +141,11 @@ def resolve_runtime_paths(args: argparse.Namespace) -> RuntimePaths:
     if scenario_dir is not None and not args.video_path:
         scenario_video = _discover_scenario_video(scenario_dir)
     scenario_areas = _scenario_file(scenario_dir, "areas.json")
-    if args.video_path:
-        video_areas = Path(args.video_path).with_name(
-            f"{Path(args.video_path).stem}.areas.json"
-        )
-    elif scenario_video is not None:
-        video_areas = Path(scenario_video).with_name(
-            f"{Path(scenario_video).stem}.areas.json"
-        )
-    else:
-        video_areas = None
+    selected_video = args.video_path or scenario_video
+    video_areas = (
+        Path(selected_video).with_name(f"{Path(selected_video).stem}.areas.json")
+        if selected_video is not None else None
+    )
     if video_areas is not None and video_areas.is_file():
         scenario_areas = video_areas
     scenario_rules = _scenario_file(scenario_dir, "rules.lp")
@@ -483,17 +478,7 @@ def _choose_scenario_video(scenario_dir: Path) -> Path | None:
         )
 
     print(f"Video nello scenario {scenario_dir}:")
-    for index, path in enumerate(candidates, start=1):
-        print(f"  {index}. {path.name}")
-    print("  q. Esci")
-
-    while True:
-        choice = input("Seleziona il video: ").strip() or "1"
-        if choice.lower() == "q":
-            return None
-        if choice.isdecimal() and 1 <= int(choice) <= len(candidates):
-            return candidates[int(choice) - 1]
-        print(f"Scelta non valida. Inserisci un numero da 1 a {len(candidates)} o q.")
+    return _choose_from_menu(candidates, "Seleziona il video: ", default="1")
 
 
 def _choose_scenario(examples_dir: Path) -> Path | None:
@@ -517,12 +502,18 @@ def _choose_scenario(examples_dir: Path) -> Path | None:
         )
 
     print(f"Casi d'uso disponibili in {examples_dir}:")
+    return _choose_from_menu(candidates, "Seleziona il caso d'uso: ")
+
+
+def _choose_from_menu(
+    candidates: list[Path], prompt: str, *, default: str = ""
+) -> Path | None:
     for index, path in enumerate(candidates, start=1):
         print(f"  {index}. {path.name}")
     print("  q. Esci")
 
     while True:
-        choice = input("Seleziona il caso d'uso: ").strip()
+        choice = input(prompt).strip() or default
         if choice.lower() == "q":
             return None
         if choice.isdecimal() and 1 <= int(choice) <= len(candidates):
