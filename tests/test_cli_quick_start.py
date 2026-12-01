@@ -43,13 +43,30 @@ def test_default_gemini_model_uses_current_flash_model() -> None:
     args = build_parser().parse_args([])
 
     assert args.vlm_model == "gemini-3.5-flash-lite"
-    assert args.frame_skip == 1
 
 
 def test_cli_no_longer_exposes_anomaly_image_options() -> None:
     parser = build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args(["--explain-lime"])
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "--frame-skip",
+        "--experimental",
+        "--yolo-only",
+        "--vlm-input-mode",
+        "--save-vlm-input",
+        "--save-vlm-debug-clips",
+        "--vlm-workers",
+        "--vlm-max-frames",
+    ],
+)
+def test_removed_cli_options_are_rejected(option: str) -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args([option])
 
 
 def test_scenario_picker_lists_runnable_use_cases_and_uses_selection(
@@ -216,11 +233,11 @@ def test_quick_start_uses_independent_frame_pipeline(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "device,flag",
-    [("cpu", None), ("auto", None), ("cpu", "--experimental"), ("cpu", "--yolo-only")],
+    "device",
+    ["cpu", "auto"],
 )
 def test_default_pipeline_connects_reasoning_without_anomaly_classification(
-    tmp_path: Path, device: str, flag: str | None
+    tmp_path: Path, device: str
 ) -> None:
     scenario = tmp_path / "burglary"
     scenario.mkdir()
@@ -241,8 +258,6 @@ def test_default_pipeline_connects_reasoning_without_anomaly_classification(
             "--scenario", str(scenario), "--video-path", str(video),
             "--yolo-device", device, "--output-dir", str(output),
         ]
-        if flag:
-            args.append(flag)
         assert main(args) == 0
 
     reasoner.return_value.connect.assert_called_once_with()
@@ -255,24 +270,6 @@ def test_default_pipeline_connects_reasoning_without_anomaly_classification(
     assert perception.call_args.kwargs["output_path"] == output / "video" / "video_yolo.mp4"
     assert perception.call_args.kwargs["vocabulary"].doors == {"door"}
     assert perception.call_args.kwargs["device"] == "cpu"
-
-
-@pytest.mark.parametrize("flag", [None, "--experimental", "--yolo-only"])
-def test_independent_pipeline_rejects_frame_skipping(tmp_path: Path, flag: str | None) -> None:
-    scenario = tmp_path / "scenario"
-    scenario.mkdir()
-    (scenario / "video.mp4").touch()
-    (scenario / "rules.lp").touch()
-    (scenario / "perception.json").write_text("{}", encoding="utf-8")
-    with mock.patch("agent.logging.events.EventLogger") as logger:
-        args = [
-            "--scenario", str(scenario), "--frame-skip", "2",
-            "--output-dir", str(tmp_path / "output"),
-        ]
-        if flag:
-            args.append(flag)
-        assert main(args) == 1
-    assert "requires --frame-skip 1" in str(logger.return_value.error.call_args)
 
 
 @pytest.mark.parametrize(

@@ -18,7 +18,6 @@ if TYPE_CHECKING:
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_YOLO_MODEL = "./models/yolov8s-worldv2.pt"
-DEFAULT_VLM_MAX_FRAMES = 32
 BURGLARY_SCENARIO_DIR = Path(__file__).resolve().parents[2] / "docs" / "examples" / "burglary"
 
 
@@ -68,17 +67,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="YOLO inference device. Defaults to 'cuda' when available, otherwise 'cpu'.",
     )
     parser.add_argument(
-        "--frame-skip",
-        type=_positive_int,
-        default=1,
-        help="Must be 1: every frame is analyzed.",
-    )
-    parser.add_argument(
-        "--yolo-only", "--experimental",
-        action="store_true",
-        help="Compatibility aliases; the current pipeline is now the default.",
-    )
-    parser.add_argument(
         "--output-dir",
         default="outputs",
         help="Directory in which runtime logs and generated artifacts are stored.",
@@ -95,35 +83,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--vlm-model",
         default=DEFAULT_GEMINI_MODEL,
         help="Google AI Studio Gemini model used only for door fallback.",
-    )
-    parser.add_argument(
-        "--vlm-input-mode",
-        choices=("video", "frames"),
-        default="video",
-        help="Visual evidence format sent to the VLM backend.",
-    )
-    parser.add_argument(
-        "--save-vlm-input",
-        action="store_true",
-        help="Save sampled frames or video clips sent to the VLM under <output-dir>/vlm_input/.",
-    )
-    parser.add_argument(
-        "--save-vlm-debug-clips",
-        action="store_true",
-        dest="save_vlm_input",
-        help=argparse.SUPPRESS,
-    )
-    parser.add_argument(
-        "--vlm-workers",
-        type=_positive_int,
-        default=1,
-        help="Number of background VLM workers.",
-    )
-    parser.add_argument(
-        "--vlm-max-frames",
-        type=_positive_int,
-        default=DEFAULT_VLM_MAX_FRAMES,
-        help="Maximum sampled frames per candidate when input mode chosen is frames.",
     )
     parser.add_argument(
         "--dpsr-debug",
@@ -186,7 +145,7 @@ def resolve_runtime_paths(args: argparse.Namespace) -> RuntimePaths:
 def main(argv: Sequence[str] | None = None) -> int:
     cli_args = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(cli_args)
-    quick_start = not cli_args or cli_args in (["--yolo-only"], ["--experimental"])
+    quick_start = not cli_args
     from ..logging.events import EventLogger
     from ..reasoning.config import DpSrConfig
     from ..reasoning.reasoner import DpSrReasoner
@@ -227,18 +186,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"rules={runtime_paths.rules_path} "
                 f"perception_config={runtime_paths.perception_config_path} "
                 f"output_dir={output_dir} "
-                f"vlm_input_mode={args.vlm_input_mode} "
-                f"vlm_max_frames={args.vlm_max_frames} "
-                f"vlm_workers={args.vlm_workers} "
-                f"save_vlm_input={args.save_vlm_input} "
                 f"dpsr_debug={args.dpsr_debug}"
             ),
         )
 
         vocabulary = ScenarioVocabulary.from_config_file(runtime_paths.perception_config_path)
-
-        if args.frame_skip != 1:
-            raise ValueError("This pipeline requires --frame-skip 1")
 
         if runtime_paths.areas_path is None:
             areas = []
@@ -335,13 +287,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         visual_language_model = VisualReasoner(
             config=VLMConfig(
                 video_path=runtime_paths.video_path,
-                vlm_input_mode=args.vlm_input_mode,
-                save_vlm_input=args.save_vlm_input,
                 output_dir=output_dir,
-                max_workers=args.vlm_workers,
-                max_frames_per_clip=args.vlm_max_frames,
             ),
-            classifier=DisabledVLMClassifier(input_mode=args.vlm_input_mode),
+            classifier=DisabledVLMClassifier(input_mode="video"),
             logger=event_logger,
         )
 
@@ -561,10 +509,3 @@ def _default_yolo_device() -> str:
         return "cuda" if torch.cuda.is_available() else "cpu"
     except Exception:
         return "cpu"
-
-
-def _positive_int(raw_value: str) -> int:
-    value = int(raw_value)
-    if value < 1:
-        raise argparse.ArgumentTypeError("value must be at least 1")
-    return value
