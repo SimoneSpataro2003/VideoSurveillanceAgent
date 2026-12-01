@@ -1,4 +1,4 @@
-# A Neuro-Symbolic Agent for Video Anomaly Detection
+# A Neuro-Symbolic System for Video Anomaly Detection
 
 **Alessia Donata Camarda · Simona Perri · Simone Spataro**
 
