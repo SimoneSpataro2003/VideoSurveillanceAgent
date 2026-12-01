@@ -347,10 +347,10 @@ def test_robbery_uses_configured_firearm_threshold_without_lowering_other_thresh
     detection, _ = results()
     detection.boxes.xyxy = torch.tensor([
         [10, 10, 95, 95], [40, 35, 55, 45], [60, 25, 70, 35],
-        [20, 12, 30, 20], [70, 10, 90, 90], [35, 50, 55, 60],
+        [20, 12, 30, 20], [70, 10, 90, 90], [35, 50, 55, 60], [25, 65, 45, 75],
     ], dtype=torch.float32)
-    detection.boxes.cls = torch.tensor([0, 1, 1, 2, 0, 3])
-    detection.boxes.conf = torch.tensor([0.9, 0.03, 0.019, 0.21, 0.24, 0.24])
+    detection.boxes.cls = torch.tensor([0, 1, 1, 2, 0, 3, 3])
+    detection.boxes.conf = torch.tensor([0.9, 0.03, 0.019, 0.21, 0.24, 0.24, 0.30])
     detection.names = {0: "person", 1: "pistol", 2: "mask", 3: "knife"}
     world.predict.return_value = [detection]
     try:
@@ -361,10 +361,13 @@ def test_robbery_uses_configured_firearm_threshold_without_lowering_other_thresh
     assert "weapon_class(knife)" in frame.facts
     assert "firearm_class(pistol)" in frame.facts
     assert "face_covering_class(mask)" in frame.facts
+    assert not any(fact.startswith("suspicious_tool_class(") for fact in frame.facts)
     assert "object(object_1,pistol,48,40)" in frame.facts
     assert "person_tool_overlap(1,object_1)" in frame.facts
+    assert "object(object_3,knife,35,70)" in frame.facts
+    assert "person_tool_overlap(1,object_3)" in frame.facts
     assert "person_face_covering(1,mask)" in frame.facts
-    assert not any("pistol,65,30" in fact or ",knife," in fact for fact in frame.facts)
+    assert not any("pistol,65,30" in fact or "knife,45,55" in fact for fact in frame.facts)
     assert sum(",person," in fact for fact in frame.facts if fact.startswith("object(")) == 1
 
 

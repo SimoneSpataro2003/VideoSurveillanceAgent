@@ -86,7 +86,7 @@ def anomaly_frames(results, object_id: str) -> set[int]:
     }
 
 
-def test_face_covering_and_overlapping_suspicious_object_identify_persistent_thief() -> None:
+def test_face_covering_and_overlapping_weapon_identify_persistent_thief() -> None:
     covered_person_with_crowbar = (
         "object(1,person,100,100)",
         "wearing_face_covering(1,mask)",
@@ -94,20 +94,20 @@ def test_face_covering_and_overlapping_suspicious_object_identify_persistent_thi
         "object(2,crowbar,120,120)",
         "person_tool_overlap(1,2)",
     )
-    person_without_suspicious_object = ("object(1,person,100,100)",)
+    person_without_weapon = ("object(1,person,100,100)",)
 
     results = run_robbery(
         [
             covered_person_with_crowbar,
-            person_without_suspicious_object,
-            person_without_suspicious_object,
+            person_without_weapon,
+            person_without_weapon,
         ]
     )
 
     assert anomaly_frames(results, "1") >= {0, 1, 2}
-    assert "suspicious_tool_and_face_covering" in next(
+    assert next(
         a for a in anomalies(results) if a.start_frame_id == 0
-    ).reasons
+    ).reasons == ("person_with_weapon",)
     assert "known_thief" in next(a for a in anomalies(results) if a.start_frame_id == 1).reasons
     assert {
         (candidate.id, candidate.type)
@@ -187,11 +187,8 @@ def test_robbery_rules_use_configured_classes(tmp_path: Path) -> None:
         "wearing_face_covering(6,hood)",
     ))
     results = run_robbery([tuple(facts)], vocabulary=vocabulary)
-    assert {anomaly.id for anomaly in anomalies(results)} == {"3", "4", "6"}
+    assert {anomaly.id for anomaly in anomalies(results)} == {"3", "4"}
     assert {candidate.id for candidate in candidates(results)} == {"6"}
-    assert next(a for a in anomalies(results) if a.id == "6").reasons == (
-        "suspicious_tool_and_face_covering",
-    )
 
 
 def test_weapon_overlap_can_be_derived_from_bounding_boxes() -> None:

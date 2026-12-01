@@ -558,11 +558,11 @@ class Perception:
                     )
                 else:
                     detected_by_class[class_name].append(object_id)
-                    if class_name in self._vocabulary.suspicious_tools:
+                    if class_name in self._vocabulary.threat_classes:
                         facts.append(f"threat_object({object_id})")
                         tool_boxes.append((object_id, [x1, y1, x2, y2]))
                     facts.append(f"object({object_id},{class_name},{centroid_x},{centroid_y})")
-                    if class_name in self._vocabulary.suspicious_tools:
+                    if class_name in self._vocabulary.threat_classes:
                         facts.append(
                             f"object_bbox({object_id},{round(x1 * 1000)},{round(y1 * 1000)},"
                             f"{round(x2 * 1000)},{round(y2 * 1000)})"
@@ -600,7 +600,7 @@ class Perception:
                 class_name
             )
             if (
-                class_name not in self._vocabulary.suspicious_tools
+                class_name not in self._vocabulary.threat_classes
                 and person_face_covering_class is None
             ):
                 continue
@@ -699,7 +699,7 @@ class Perception:
                 facts.append(
                     f"object({supplemental_id},{class_name},{centroid_x},{centroid_y})"
                 )
-                if class_name in self._vocabulary.suspicious_tools:
+                if class_name in self._vocabulary.threat_classes:
                     x1, y1, x2, y2 = source_box
                     tool_boxes.append((supplemental_id, [x1, y1, x2, y2]))
                     facts.append(
@@ -1310,7 +1310,7 @@ class Perception:
                 color = self._person_color(object_key, in_area_ids, postures)
             elif class_name in self._vocabulary.doors:
                 color = (0, 255, 0)
-            elif class_name in self._vocabulary.suspicious_tools:
+            elif class_name in self._vocabulary.threat_classes:
                 color = (0, 255, 255)
             else:
                 color = (255, 255, 0)
@@ -1360,7 +1360,7 @@ class Perception:
                     color = (0, 0, 255)
                 elif object_id in potential_ids:
                     color = (0, 165, 255)
-                elif class_name in self._vocabulary.suspicious_tools:
+                elif class_name in self._vocabulary.threat_classes:
                     color = (0, 255, 255)
                 else:
                     color = self._person_color(object_id, in_area_ids, postures)

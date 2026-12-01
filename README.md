@@ -6,6 +6,19 @@ This project detects anomalies in videos using YOLO-World for object detection,
 YOLO-Pose for pose estimation and DP-SR for logical reasoning. Gemini can also
 be used to locate a door when YOLO does not detect one.
 
+## Requirements
+
+The project uses Python 3.10, [uv](https://docs.astral.sh/uv/) and Java to run
+the bundled DP-SR runtime. Install the Python dependencies from the project root:
+
+```bash
+uv sync
+```
+
+The default YOLO-World weights are `models/yolov8s-worldv2.pt`; YOLO-Pose uses
+`yolov8n-pose.pt` in the project root. CUDA is selected when available, otherwise
+the program uses the CPU. `--yolo-device` can override the selection.
+
 ## Run the agent
 
 From the project root:
@@ -31,8 +44,8 @@ needed.
 
 ## Detection and reasoning pipeline
 
-For a more detailed description in Italian, see
-[Flusso di analisi video](docs/flusso-analisi-video.md).
+The available perception and reasoning facts are described in
+[docs/predicates.md](docs/predicates.md).
 
 YOLO-World and YOLO-Pose analyze every frame. Python then processes the
 detections, bounding boxes and visible keypoints and sends facts to DP-SR.
@@ -52,8 +65,8 @@ when people cross or are occluded.
 
 Confirmed person IDs start from 1 and are assigned independently of other
 detections. Unconfirmed people receive temporary frame-local IDs, which can
-change in the next frame. The first occurrence is recorded in `agent.log`
-without a console warning. Other objects and poses also have frame-local IDs,
+change in the next frame. The first occurrence is reported in the console and
+recorded in `agent.log`. Other objects and poses also have frame-local IDs,
 such as `object_1` and `pose_1`.
 
 Tracking applies only to people, and the project does not add another
@@ -76,7 +89,8 @@ creates a gap for the previous ID. Confirmation requires a suspicious or
 unknown posture at the entrance in the current frame.
 
 An `unknown_posture` can also be reported as a potential anomaly, including
-during a confirmed event. It can start when no pose is matched or there are
+during a confirmed event from another condition; it is suppressed when the
+prolonged-posture condition is confirmed. It can start when no pose is matched or there are
 not enough reliable torso keypoints. Even 300 frames of unknown posture can
 confirm `thief`, which can lead to false positives. At 30 FPS, 300 frames are
 10 seconds; the duration changes with the frame rate.
@@ -104,11 +118,13 @@ candidate facts. They do not enable VLM anomaly validation.
 
 ### Robbery
 
-Robbery uses the same firearm classes as Guns, plus other weapons. The
-firearm and face-covering classes are configured in `perception.json` and
-emitted as facts for the rules. The firearm confidence threshold is 2%, which
-can increase false positives. A face covering can immediately produce a
-candidate; Robbery does not use Burglary's 300-frame confirmation rule.
+Robbery uses the same firearm classes as Guns, plus other weapons. A person
+whose box overlaps a configured weapon can be identified as `thief`, even
+without a face covering. A face covering can instead produce the candidate
+`suspicious_face_covering`; both events can appear together. The scenario does
+not use suspicious tools as evidence. Weapons and face coverings are configured
+in `perception.json`. The firearm confidence threshold is 2%, which can
+increase false positives. Robbery does not use Burglary's 300-frame rule.
 
 In both Burglary and Robbery, once a person is identified as a thief, the rules
 remember their ID until the video ends. Each time that ID is detected again,
@@ -167,13 +183,16 @@ The agent loads `perception.json` next to the rules, unless another file is
 provided with `--perception-config path/to/perception.json`. Its arrays include
 `detectable`, `suspicious_tools`, `weapons`, `firearms`, `face_coverings`,
 `doors` and `face_covering_person_prompts`. Class names are lowercase atoms.
-Configured weapons and firearms also count as suspicious tools, but not every
-suspicious tool is a weapon. The rules decide which classes and relationships
-are anomalous.
+Weapons, firearms and suspicious tools are separate classes. The supplied
+scenarios do not configure suspicious tools; custom scenarios can still use
+them. Configured weapons and firearms are no longer emitted as
+`suspicious_tool_class` unless explicitly listed under `suspicious_tools`.
+Custom rules that relied on the previous automatic classification must be
+updated. The rules decide which classes and relationships are anomalous.
 
 All firearm classes use `firearm_min_confidence_percent` when it is set. The
-legacy perception pipeline otherwise defaults to 30%. The `firearms_only`
-option enables the firearm and pose processing used by Guns. In older
+current pipeline otherwise uses the general 25% detection threshold. The
+`firearms_only` option enables the firearm and pose processing used by Guns. In older
 configurations, move classes from `specific_firearms` to `firearms`: the old
 key is no longer accepted.
 
@@ -206,7 +225,7 @@ Burglary conditions. The second is a pose heuristic, not proof of a kick.
 After reasoning, the agent saves the annotated video as
 `outputs/video/<video-name>_yolo.mp4`. Confirmed and potential events are
 shown in red and yellow, and YOLO-Pose skeletons remain visible. The video
-path and agent warnings are saved in `agent.log`, not printed to the console.
+path is saved in `agent.log`; some warnings are also printed to the console.
 Use `--output-dir` to change the output directory. Files from previous runs
 are not removed.
 

@@ -420,7 +420,7 @@ class ExperimentalPerception:
             facts.append(self._box_fact("object_bbox", identifier, xyxy))
             if name == "person":
                 facts.append(self._box_fact("person_bbox", identifier, xyxy))
-            if name in self._vocabulary.suspicious_tools:
+            if name in self._vocabulary.threat_classes:
                 facts.append(f"threat_object({identifier})")
                 tool_boxes.append((identifier, xyxy))
 

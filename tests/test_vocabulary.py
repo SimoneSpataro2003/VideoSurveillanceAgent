@@ -21,7 +21,8 @@ def test_vocabulary_is_read_from_perception_config(tmp_path: Path) -> None:
     vocabulary = ScenarioVocabulary.from_config_file(config)
 
     assert vocabulary.doors == {"front_door"}
-    assert vocabulary.suspicious_tools == {"crowbar", "knife", "gun", "pistol"}
+    assert vocabulary.suspicious_tools == {"crowbar"}
+    assert vocabulary.threat_classes == {"crowbar", "knife", "gun", "pistol"}
     assert vocabulary.weapons == {"knife"}
     assert vocabulary.non_firearm_tools == {"crowbar", "knife"}
     assert vocabulary.firearms == {"gun", "pistol"}
@@ -73,9 +74,9 @@ def test_scenario_configurations_are_isolated() -> None:
     assert robbery.face_coverings == burglary.face_coverings
     assert robbery.face_covering_min_confidence == burglary.face_covering_min_confidence
     assert robbery.face_covering_person_prompts == burglary.face_covering_person_prompts
-    assert not any("bag" in name for name in robbery.suspicious_tools)
+    assert not robbery.suspicious_tools
     assert {"knife", "baseball_bat", "crowbar", "axe", "machete", "sword"} <= (
-        robbery.suspicious_tools
+        robbery.weapons
     )
 
 
@@ -98,7 +99,7 @@ def test_face_covering_limits_are_independent_and_preserve_legacy_defaults(tmp_p
 def test_every_prompt_class_comes_from_the_configuration(scenario: str) -> None:
     vocabulary = ScenarioVocabulary.from_config_file(EXAMPLES / scenario / "perception.json")
     declared = (
-        vocabulary.suspicious_tools | vocabulary.face_coverings | vocabulary.doors
+        vocabulary.threat_classes | vocabulary.face_coverings | vocabulary.doors
     )
 
     assert {name.replace(" ", "_") for name in vocabulary.prompts} - declared == {

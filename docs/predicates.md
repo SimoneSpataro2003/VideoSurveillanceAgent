@@ -99,7 +99,8 @@ unassociated detection ID as a track.
 ### `person_tool_overlap(PersonID, ToolID)`
 
 Represents a positive-area intersection between a person's bounding box and a
-detected suspicious-tool bounding box. Even a small overlap is reported.
+detected weapon, firearm or configured suspicious tool. Even a small overlap
+is reported.
 
 ---
 
@@ -111,9 +112,8 @@ configuration. Guns and Robbery use it without maintaining separate class lists.
 ### `weapon_class(Class)`
 
 Perception emits this fact for each class in the `weapons` configuration.
-Robbery also derives it for configured firearm classes. Configured weapons and
-firearms are automatically included among suspicious-tool classes, whereas
-other suspicious tools are not necessarily weapons.
+Robbery also derives it for configured firearm classes. Suspicious-tool
+classes are configured separately and are not used by the Robbery rules.
 
 ---
 
@@ -158,12 +158,14 @@ This predicate is provided only if the user defines regions.
 ### `in_area(AreaID, ObjectID)`
 
 Represents the spatial relation between an object and a region.
+This fact is emitted by the legacy perception pipeline; the current pipeline
+uses `person_at_entrance` and area geometry instead.
 
 - `AreaID`: region identifier
 - `ObjectID`: object identifier
 
 Semantics:
-for persons and suspicious tools, the object is considered in the region if its **bounding box overlaps the region** with a positive area, even slightly.
+for persons and detected objects, the object is considered in the region if its **bounding box overlaps the region** with a positive area, even slightly.
 
 ---
 

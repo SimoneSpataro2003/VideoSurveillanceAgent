@@ -99,7 +99,7 @@ class ScenarioVocabulary:
         firearms = classes["firearms"]
         return cls(
             detectable=classes["detectable"],
-            suspicious_tools=classes["suspicious_tools"] | classes["weapons"] | firearms,
+            suspicious_tools=classes["suspicious_tools"],
             weapons=classes["weapons"],
             firearms=firearms,
             firearm_min_confidence=percent / 100 if percent is not None else None,
@@ -116,15 +116,19 @@ class ScenarioVocabulary:
         )
 
     @property
+    def threat_classes(self) -> frozenset[str]:
+        return self.suspicious_tools | self.weapons | self.firearms
+
+    @property
     def non_firearm_tools(self) -> frozenset[str]:
-        return self.suspicious_tools - self.firearms
+        return self.threat_classes - self.firearms
 
     @property
     def prompts(self) -> list[str]:
         """Open-vocabulary prompts for every class except the person itself."""
         names = sorted(
             self.detectable
-            | self.suspicious_tools
+            | self.threat_classes
             | self.face_coverings
             | self.doors
         )
