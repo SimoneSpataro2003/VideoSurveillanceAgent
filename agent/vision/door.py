@@ -44,7 +44,7 @@ def locate_door(
             )
         return None
     height, width = frame.shape[:2]
-    # Gemini restituisce coordinate normalizzate; le aree usano pixel del frame.
+    # Gemini uses normalized coordinates; areas use frame pixels.
     polygon = box(xmin * width, ymin * height, xmax * width, ymax * height)
     if polygon.is_empty or polygon.area <= 0:
         raise RuntimeError("Gemini returned an invalid door bounding box")

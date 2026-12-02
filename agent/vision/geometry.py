@@ -11,7 +11,7 @@ PersonId = TypeVar("PersonId", bound=int | str)
 def boxes_intersect(first: tuple[float, float, float, float] | list[float], second: tuple[float, float, float, float] | list[float]) -> bool:
     first_x1, first_y1, first_x2, first_y2 = first
     second_x1, second_y1, second_x2, second_y2 = second
-    # Il solo contatto tra bordi non costituisce un'intersezione di area positiva.
+    # Boxes that only touch at the edges do not overlap with positive area.
     return (
         first_x1 < first_x2
         and first_y1 < first_y2
@@ -32,8 +32,7 @@ def firearm_boxes_duplicate(first: Sequence[float], second: Sequence[float]) -> 
     second_area = max(second[2] - second[0], 0.0) * max(second[3] - second[1], 0.0)
     union = first_area + second_area - intersection
     smaller_area = min(first_area, second_area)
-    # La copertura del box più piccolo riconosce duplicati anche quando
-    # una classe più generica produce un box molto più grande.
+    # Check coverage of the smaller box to find duplicates with different sizes.
     return (
         (union > 0 and intersection / union >= 0.5)
         or (smaller_area > 0 and intersection / smaller_area >= 0.8)
@@ -60,8 +59,7 @@ def associate_face_covering(
     covering_center_x = (covering_xyxy[0] + covering_xyxy[2]) / 2.0
     covering_center_y = (covering_xyxy[1] + covering_xyxy[3]) / 2.0
     matches: list[tuple[float, PersonId]] = []
-    # La testa è stimata dalla parte superiore del box: è un'associazione
-    # geometrica approssimata, non una verifica visiva del volto coperto.
+    # Use the top of the box as an estimated head area, not as visual proof.
     for person_id, person_xyxy in person_boxes:
         person_x1, person_y1, person_x2, person_y2 = person_xyxy
         person_width = max(person_x2 - person_x1, 1.0)
@@ -76,7 +74,7 @@ def associate_face_covering(
     if not matches:
         return None
 
-    # A parità di distanza, il tipo e l'ID garantiscono una scelta deterministica.
+    # Use type and ID to make the same choice when distances are equal.
     closest = min(
         matches,
         key=lambda match: (match[0], isinstance(match[1], str), match[1]),

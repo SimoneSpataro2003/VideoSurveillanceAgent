@@ -61,8 +61,7 @@ class LimeDetectionExplainer:
             scores = []
             for result in results:
                 best = 0.0
-                # LIME spiega la stessa classe e posizione della rilevazione
-                # originale, non un'altra rilevazione più sicura nello stesso frame.
+                # Match the original class and position, not another detection.
                 if result.boxes is not None:
                     for coords, cls, confidence in zip(
                         result.boxes.xyxy.cpu().tolist(),
@@ -77,6 +76,7 @@ class LimeDetectionExplainer:
                 scores.append([1.0 - best, best])
             return np.asarray(scores)
 
+        # A missing original detection gives LIME no reliable target to explain.
         baseline = float(score([rgb])[0, 1])
         if baseline == 0.0:
             return False

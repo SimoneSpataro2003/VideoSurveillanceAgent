@@ -38,8 +38,7 @@ class _NonBlockingLineReader:
                 self._stream.close()
                 break
 
-            # Una lettura può terminare a metà riga; il frammento resta nel
-            # buffer finché non arriva il delimitatore di riga.
+            # A read can end mid-line. Keep the partial line until the newline arrives.
             self._buffer += chunk.decode("utf-8", errors="replace")
             select_timeout = 0.0
 

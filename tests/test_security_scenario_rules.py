@@ -509,15 +509,15 @@ def test_unknown_starts_and_extends_sequences_and_resets_gap() -> None:
     frames = []
     for frame_id in range(631):
         facts = []
-        # La persona 1 ha una sequenza avviata e poi solo posture ignote.
+        # Person 1 starts a sequence, then has only unknown postures.
         facts.extend(("person_at_entrance(1,door)",))
         facts.append("has_posture(1,crouched)" if frame_id == 0 else "has_posture(1,unknown)")
         if frame_id == 300:
             facts.append("has_posture(1,crouched)")
-        # La persona 2 avvia la sequenza con una postura ignota.
+        # Person 2 starts the sequence with an unknown posture.
         facts.extend(("person_at_entrance(2,door)",))
         facts.append("has_posture(2,crouched)" if frame_id == 306 else "has_posture(2,unknown)")
-        # Una postura ignota azzera un'interruzione di 29 posture non sospette.
+        # An unknown posture resets a gap of 29 non-suspicious postures.
         facts.extend(("person_at_entrance(3,door)",))
         if frame_id == 0:
             facts.append("has_posture(3,crouched)")
@@ -527,7 +527,7 @@ def test_unknown_starts_and_extends_sequences_and_resets_gap() -> None:
             facts.append("has_posture(3,unknown)")
             if frame_id == 299:
                 facts.append("has_posture(3,upright)")
-        # Trenta posture non sospette interrompono la sequenza della persona 4.
+        # Thirty non-suspicious postures end person 4's sequence.
         facts.extend(("person_at_entrance(4,door)",))
         if frame_id in (0, 331):
             facts.append("has_posture(4,crouched)")
@@ -535,23 +535,23 @@ def test_unknown_starts_and_extends_sequences_and_resets_gap() -> None:
             facts.append("has_posture(4,upright)")
         else:
             facts.append("has_posture(4,unknown)")
-        # Trenta frame fuori dall'ingresso interrompono quella della persona 5.
+        # Thirty frames outside the entrance end person 5's sequence.
         if not 1 <= frame_id <= 30:
             facts.extend(("person_at_entrance(5,door)",))
         if frame_id in (0, 331):
             facts.append("has_posture(5,crouched)")
         else:
             facts.append("has_posture(5,unknown)")
-        # Una postura mancante all'ingresso avvia la sequenza come sconosciuta.
+        # A missing posture at the entrance starts an unknown posture sequence.
         facts.append("person_at_entrance(6,door)")
-        # Trenta frame senza rilevazione interrompono la persona 7.
+        # Thirty frames without a detection end person 7's sequence.
         if not 1 <= frame_id <= 30:
             facts.append("person_at_entrance(7,door)")
             if frame_id in (0, 331):
                 facts.append("has_posture(7,crouched)")
             else:
                 facts.append("has_posture(7,unknown)")
-        # La postura sospetta concreta mantiene l'inizio ignoto della persona 8.
+        # A known suspicious posture keeps person 8's unknown-posture start.
         facts.append("person_at_entrance(8,door)")
         facts.append("has_posture(8,unknown)" if frame_id < 149 else "has_posture(8,crouched)")
         frames.append(tuple(facts))

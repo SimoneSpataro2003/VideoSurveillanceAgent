@@ -297,8 +297,7 @@ def register_candidate_event(
         return
 
     existing_priority, existing_event = existing
-    # La sorgente più autorevole prevale; i campi mancanti possono comunque
-    # essere completati dalle altre righe che descrivono lo stesso candidato.
+    # Prefer the source with higher priority, but fill missing fields from others.
     if source_priority >= existing_priority:
         merged = merge_candidate_events(event, existing_event)
         merged_priority = source_priority
@@ -341,7 +340,7 @@ def register_anomaly_event(
     anomaly_records[key] = replace(existing, answer_frame_ids=merged_frame_ids)
 
 
-# Selezione delle istantanee pertinenti all'evento.
+# Select snapshots related to the event.
 def select_snapshots_for_event(
     event: CandidateEvent | AnomalyEvent,
     snapshots: list[PerceptionSnapshot],
@@ -354,20 +353,14 @@ def select_snapshots_for_event(
         if snapshot_matches_event(event, snapshot, viewer_window)
     ]
 
-    if not isinstance(event, AnomalyEvent):
+    if not isinstance(event, AnomalyEvent) or regular_snapshots:
         return SnapshotSelection(
             snapshots=regular_snapshots,
             viewer_window=viewer_window,
         )
 
-    if regular_snapshots:
-        return SnapshotSelection(
-            snapshots=regular_snapshots,
-            viewer_window=viewer_window,
-        )
-
-    # Se mancano fatti di percezione nell'intervallo, prova il frame in cui
-    # il ragionatore ha emesso l'anomalia, senza attribuirgli un altro oggetto.
+    # If the range has no perception facts, try the frame where the reasoner
+    # reported the anomaly, without assigning it to another object.
     fallback_snapshots = collect_answer_snapshots_for_anomaly(event, answer_snapshots or [])
     return SnapshotSelection(
         snapshots=fallback_snapshots,
@@ -417,7 +410,7 @@ def collect_answer_snapshots_for_anomaly(
     return [snapshot]
 
 
-# Annotazione del frame.
+# Annotate the frame.
 def draw_event_frame(
     frame,
     snapshot: PerceptionSnapshot,

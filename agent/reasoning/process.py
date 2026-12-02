@@ -52,7 +52,7 @@ class _DpSrProcess:
                 raise RuntimeError("DP-SR process stdout pipe was not created")
             os.set_blocking(self._process.stdout.fileno(), False)
             if self._process.stderr is not None:
-                # Svuotare stderr separatamente evita che la pipe piena blocchi DP-SR.
+                # Read stderr separately so a full pipe does not block DP-SR.
                 self._stderr_thread = threading.Thread(
                     target=self._drain_stderr,
                     args=(self._process.stderr,),

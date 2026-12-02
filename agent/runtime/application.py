@@ -72,8 +72,7 @@ class Agent:
 
                 if self._next_result_frame is None:
                     self._next_result_frame = frame.frame_id
-                # La percezione fornisce frame_id e fatti; il reasoner li invia
-                # a DP-SR e restituisce i risultati disponibili in quel momento.
+                # Send each frame's facts to DP-SR and collect available results.
                 for result in self.reasoner.reason(frame):
                     self._receive_reasoning_result(result)
 
@@ -83,7 +82,7 @@ class Agent:
                 raise RuntimeError(f"Missing DP-SR result for frame {self._next_result_frame}")
             self._flush_events()
 
-            # Cancella l'ultima riga di stato della percezione a fine video
+            # Clear the last perception status line at the end of the video.
             if sys.stdout.isatty():
                 sys.stdout.write("\r\033[2K")
                 sys.stdout.flush()
@@ -142,8 +141,7 @@ class Agent:
         for kind, event in sorted(
             events, key=lambda item: (item[1].start_frame_id, item[0] != "candidate")
         ):
-            # Gli intervalli di output sono raggruppati per categoria e tipo,
-            # non per persona; le mappe dei frame conservano invece gli ID.
+            # Group output ranges by category and type, but keep IDs in the frame maps.
             self._record_event((kind, event.type), event)
         if result.frame_id is not None:
             for key, event in list(self._events.items()):
@@ -160,8 +158,7 @@ class Agent:
         if frame_id in self._pending_results:
             raise ValueError(f"Duplicate DP-SR result for frame {frame_id}")
         self._pending_results[frame_id] = result
-        # DP-SR può rispondere fuori ordine: gli eventi vanno elaborati
-        # nell'ordine dei frame, altrimenti le pause temporali risultano errate.
+        # DP-SR can respond out of order. Process frames in order to track gaps.
         while self._next_result_frame is not None and self._next_result_frame in self._pending_results:
             frame_id = self._next_result_frame
             self._handle_reasoning_result(self._pending_results.pop(frame_id))
@@ -169,20 +166,18 @@ class Agent:
 
     def _record_event(self, key: tuple[str, str], event: Anomaly | CandidateAnomaly) -> None:
         previous = self._events.get(key)
+        if previous is not None and event.start_frame_id - previous.end_frame_id > self._EVENT_GAP_FRAMES:
+            self._close_event(key)
+            previous = None
         if previous is not None:
-            if event.start_frame_id - previous.end_frame_id > self._EVENT_GAP_FRAMES:
-                self._close_event(key)
-                previous = None
-            else:
-                # Conserva anche un inizio retroattivo restituito dalle regole
-                # e raccoglie i motivi osservati nell'intero intervallo.
-                event = replace(
-                    previous,
-                    id=event.id if event.start_frame_id < previous.start_frame_id else previous.id,
-                    start_frame_id=min(event.start_frame_id, previous.start_frame_id),
-                    end_frame_id=max(event.end_frame_id, previous.end_frame_id),
-                    reasons=tuple(sorted(set(previous.reasons) | set(event.reasons))),
-                )
+            # Keep an earlier start from the rules and collect all reasons.
+            event = replace(
+                previous,
+                id=event.id if event.start_frame_id < previous.start_frame_id else previous.id,
+                start_frame_id=min(event.start_frame_id, previous.start_frame_id),
+                end_frame_id=max(event.end_frame_id, previous.end_frame_id),
+                reasons=tuple(sorted(set(previous.reasons) | set(event.reasons))),
+            )
         self._events[key] = event
         if previous is None and self._announce_events_immediately:
             self._initial_events[key] = event
@@ -213,9 +208,9 @@ class Agent:
         )
         if in_progress or changed:
             if in_progress:
-                log(f"{message} | in progress", console=True)
-            else:
-                log(message, console=True)
+                message += " | in progress"
+            log(message, console=True)
+        # Explain confirmed events after the video scan, not candidate events.
         if not in_progress and isinstance(event, Anomaly) and self._explain_event is not None:
             self._pending_explanations.append(event)
 

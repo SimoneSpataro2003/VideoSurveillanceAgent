@@ -193,8 +193,7 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
         )
         try:
             last_invalid_box: InvalidGeminiDoorBox | None = None
-            # Le coordinate non valide possono essere richieste nuovamente;
-            # una risposta valida senza porta non è un errore di formato.
+            # Retry invalid coordinates. A valid response with no door is not an error.
             for attempt in range(self._DOOR_LOCATION_ATTEMPTS):
                 response = self._generate_content(
                     [prompt, video_part],
@@ -495,8 +494,8 @@ class GeminiVLMClassifier(VisualLanguageClassifier):
         *,
         config: dict[str, Any] = GEMINI_GENERATION_CONFIG,
     ) -> Any:
-        # Ritenta soltanto il 503 temporaneo, con attesa esponenziale;
-        # gli altri errori vengono propagati subito.
+        # Retry only temporary 503 errors, with a longer wait each time.
+        # Pass other errors on immediately.
         for attempt in range(self._UNAVAILABLE_ATTEMPTS):
             try:
                 return self._client.models.generate_content(

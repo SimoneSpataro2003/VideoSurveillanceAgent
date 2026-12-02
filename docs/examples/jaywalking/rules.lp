@@ -1,5 +1,5 @@
-% Un'area è descritta dai bordi orientati del suo poligono. Bounding box e
-% coordinate del poligono usano la stessa scala intera.
+% An area is described by the directed edges of its polygon. Bounding box and
+% polygon coordinates use the same integer scale.
 #temp box_center(O, X, Y) :- object_bbox(O, X1, Y1, X2, Y2), X1 < X2, Y1 < Y2, X = X1 + X2, Y = Y1 + Y2.
 #temp box_x_boundary(O, X1) :- object_bbox(O, X1, Y1, X2, Y2), X1 < X2, Y1 < Y2.
 #temp box_x_boundary(O, X2) :- object_bbox(O, X1, Y1, X2, Y2), X1 < X2, Y1 < Y2.
@@ -8,7 +8,7 @@
 
 #temp in_area(A, O) :- area_edge(A, _, X, Y, _, _), object_bbox(O, X1, Y1, X2, Y2), X1 < X, X < X2, Y1 < Y, Y < Y2.
 
-% Un bordo che inizia sul perimetro della bounding box può entrare nel suo interno.
+% An edge that starts on the bounding box boundary can enter the box.
 #temp directed_edge(A, E, 0, X1, Y1, X2, Y2) :- area_edge(A, E, X1, Y1, X2, Y2).
 #temp directed_edge(A, E, 1, X2, Y2, X1, Y1) :- area_edge(A, E, X1, Y1, X2, Y2).
 #temp enters_x(A, O, E, D) :- directed_edge(A, E, D, X, _, _, _), object_bbox(O, L, _, R, _), L < X, X < R.
@@ -19,14 +19,14 @@
 #temp enters_y(A, O, E, D) :- directed_edge(A, E, D, _, B, _, Y2), object_bbox(O, _, T, _, B), T < B, Y2 < B.
 #temp in_area(A, O) :- enters_x(A, O, E, D), enters_y(A, O, E, D).
 
-% Ray casting pari/dispari per il centro della bounding box, con estremi dei bordi semaperti.
+% Use odd/even ray casting for the box center, with half-open edge endpoints.
 #temp center_crossing(A, O, E) :- box_center(O, X, Y), area_edge(A, E, X1, Y1, X2, Y2), 2*Y1 <= Y, Y < 2*Y2, (X2-X1)*(Y-2*Y1) > (X-2*X1)*(Y2-Y1).
 #temp center_crossing(A, O, E) :- box_center(O, X, Y), area_edge(A, E, X1, Y1, X2, Y2), 2*Y2 <= Y, Y < 2*Y1, (X1-X2)*(Y-2*Y2) > (X-2*X2)*(Y1-Y2).
 #temp center_crossing_count(A, O, N) :- area(A, _), box_center(O, _, _), N = #count { E : center_crossing(A, O, E) }.
 #temp center_crossing_parity(A, O, R) :- center_crossing_count(A, O, N), R = N \ 2.
 #temp in_area(A, O) :- center_crossing_parity(A, O, 1).
 
-% Il centro può anche trovarsi esattamente su un bordo del poligono.
+% The center can also be exactly on a polygon edge.
 #temp in_area(A, O) :- box_center(O, X, Y), area_edge(A, _, X1, Y1, X2, Y2), (X2-X1)*(Y-2*Y1) = (Y2-Y1)*(X-2*X1), 2*X1 <= X, X <= 2*X2, 2*Y1 <= Y, Y <= 2*Y2.
 #temp in_area(A, O) :- box_center(O, X, Y), area_edge(A, _, X1, Y1, X2, Y2), (X2-X1)*(Y-2*Y1) = (Y2-Y1)*(X-2*X1), 2*X2 <= X, X <= 2*X1, 2*Y2 <= Y, Y <= 2*Y1.
 #temp in_area(A, O) :- box_center(O, X, Y), area_edge(A, _, X1, Y1, X2, Y2), (X2-X1)*(Y-2*Y1) = (Y2-Y1)*(X-2*X1), 2*X1 <= X, X <= 2*X2, 2*Y2 <= Y, Y <= 2*Y1.
@@ -41,30 +41,29 @@
 
 
 % =========================
-% Esempio di attraversamento improprio
+% Jaywalking example
 % =========================
 %
-% Questo è un esempio semplificato di rilevamento dell'attraversamento improprio.
-% La definizione legale può variare in base al Paese o alla normativa locale.
-% In questo esempio, l'attraversamento improprio è modellato come un pedone che
-% attraversa o sosta in una corsia stradale senza trovarsi nell'attraversamento pedonale.
+% This is a simple example of jaywalking detection.
+% The legal definition can change by country or local law.
+% In this example, jaywalking means that a pedestrian crosses or stays
+% in a traffic lane outside a crosswalk.
 %
 
 
 % =========================
-% Appartenenza alle aree
+% Area membership
 % =========================
 
-% Nota: l'area dell'attraversamento pedonale non è presente nell'esempio attuale,
-% ma viene conservata nel modello per mostrare come rappresentare aree semantiche sovrapposte.
-% Ad esempio, un attraversamento pedonale può sovrapporsi geometricamente a una corsia,
-% e il livello di ragionamento può distinguere un pedone che attraversa correttamente
-% dall'esterno dell'attraversamento pedonale.
+% Note: the current example has no crosswalk area, but the model keeps it
+% to show how to represent overlapping areas with different meanings.
+% For example, a crosswalk can overlap a lane, and the reasoning layer
+% can tell a pedestrian in the crosswalk from one outside it.
 #temp in_crosswalk(ObjectID) :- in_area(AreaID, ObjectID), area(AreaID, crosswalk).
 #temp in_traffic_lane(ObjectID) :- in_area(AreaID, ObjectID), area(AreaID, traffic_lane).
 
 % =========================
-% Condizione di attraversamento improprio
+% Jaywalking condition
 % =========================
 
 #temp pedestrian(ID) :- object(ID, person, _, _).

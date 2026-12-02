@@ -222,7 +222,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             except Exception as exc:
                 reasoner_exception.append(exc)
 
-        # Avvia la JVM di DP-SR mentre vengono caricati i modelli PyTorch.
+        # Start the DP-SR JVM while the PyTorch models load.
         reasoner_thread = threading.Thread(target=_connect_reasoner_async, daemon=True)
         reasoner_thread.start()
 
@@ -235,8 +235,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             runtime_paths.rules_path.resolve().parent == burglary_dir
             and (args.scenario is None or Path(args.scenario).resolve() == burglary_dir)
         )
-        # Gemini è predisposto solo come fallback per la porta nello scenario
-        # Burglary del progetto, non per classificare i candidati di anomalia.
+        # Use Gemini only as a door fallback in Burglary, not to classify candidates.
         gemini_api_key = (
             _resolve_vlm_api_key(args.vlm_api_key)
             if is_burglary and vocabulary.doors and not areas
@@ -310,7 +309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         agent.run()
         return 0
     except Exception as exc:
-        # Pulisce l'eventuale riga di percezione prima di stampare l'errore
+        # Clear any perception status line before printing the error.
         sys.stdout.write("\r\033[K")
         sys.stdout.flush()
         

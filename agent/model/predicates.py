@@ -25,13 +25,13 @@ def get_anomalies(line: str) -> list[Anomaly]:
 
 def _anomalies(facts: list[str]) -> list[Anomaly]:
     reasons = _event_reasons(facts, "anomaly_reason")
-    return [
-        replace(event, reasons=reasons.get((event.id, event.type), ()))
-        for event in (
-            Anomaly.from_string(fact)
-            for fact in facts if fact.startswith("anomaly(")
-        )
-    ]
+    anomalies = []
+    for fact in facts:
+        if fact.startswith("anomaly("):
+            event = Anomaly.from_string(fact)
+            event_reasons = reasons.get((event.id, event.type), ())
+            anomalies.append(replace(event, reasons=event_reasons))
+    return anomalies
 
 
 def get_candidate_anomalies(line: str) -> list[CandidateAnomaly]:
@@ -41,35 +41,36 @@ def get_candidate_anomalies(line: str) -> list[CandidateAnomaly]:
 def _candidate_anomalies(facts: list[str]) -> list[CandidateAnomaly]:
     descriptions: dict[str, str] = {}
     reasons = _event_reasons(facts, "candidate_reason")
-    # Le descrizioni possono essere separate dai candidati nella risposta:
-    # raccoglile prima di costruire gli eventi.
+    # Descriptions can be separate from candidates, so collect them first.
     for fact in facts:
-        if fact.startswith(("candidate_description(", "candidate_context(")):
-            args = _fact_args(fact)
-            if len(args) != 2:
-                raise ValueError(f"Invalid candidate_description fact: {fact}")
-            kind, description = args
-            if kind in descriptions and descriptions[kind] != description:
-                raise ValueError(f"Conflicting candidate descriptions for {kind}")
-            descriptions[kind] = description
-    return [
-        replace(event, reasons=reasons.get((event.id, event.type), ()))
-        for event in (
-            CandidateAnomaly.from_string(fact, descriptions)
-            for fact in facts if fact.startswith("candidate_anomaly(")
-        )
-    ]
+        if not fact.startswith(("candidate_description(", "candidate_context(")):
+            continue
+        args = _fact_args(fact)
+        if len(args) != 2:
+            raise ValueError(f"Invalid candidate_description fact: {fact}")
+        kind, description = args
+        if kind in descriptions and descriptions[kind] != description:
+            raise ValueError(f"Conflicting candidate descriptions for {kind}")
+        descriptions[kind] = description
+    candidates = []
+    for fact in facts:
+        if fact.startswith("candidate_anomaly("):
+            event = CandidateAnomaly.from_string(fact, descriptions)
+            event_reasons = reasons.get((event.id, event.type), ())
+            candidates.append(replace(event, reasons=event_reasons))
+    return candidates
 
 
 def _event_reasons(facts: list[str], predicate: str) -> dict[tuple[str, str], tuple[str, ...]]:
     grouped: dict[tuple[str, str], set[str]] = {}
     for fact in facts:
-        if fact.startswith(f"{predicate}("):
-            args = _fact_args(fact)
-            if len(args) != 3 or not all(args):
-                raise ValueError(f"Invalid {predicate} fact: {fact}")
-            identifier, kind, reason = args
-            grouped.setdefault((identifier, kind), set()).add(reason)
+        if not fact.startswith(f"{predicate}("):
+            continue
+        args = _fact_args(fact)
+        if len(args) != 3 or not all(args):
+            raise ValueError(f"Invalid {predicate} fact: {fact}")
+        identifier, kind, reason = args
+        grouped.setdefault((identifier, kind), set()).add(reason)
     return {key: tuple(sorted(values)) for key, values in grouped.items()}
 
 

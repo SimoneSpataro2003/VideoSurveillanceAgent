@@ -108,13 +108,13 @@ class Perception:
             self._capture.release()
             raise RuntimeError(f"OpenCV cannot read FPS from video: {video_path}")
 
-        # 1. Modello Open-Vocabulary YOLO-World
+        # 1. Open-vocabulary YOLO-World model
         if "world" in model_path.lower():
             self._model = YOLOWorld(model_path)
         else:
             self._model = YOLOWorld("yolov8s-worldv2.pt")
 
-        # I prompt provengono dalla configurazione dello scenario
+        # Prompts come from the scenario configuration.
         prompts = (
             self._vocabulary.prompts
             if self._vocabulary.firearms_only
@@ -134,7 +134,7 @@ class Perception:
             self._capture_raw_detection_candidates,
         )
 
-        # 2. Modello YOLO-Pose (Inizializzazione Lazy per velocizzare l'avvio)
+        # 2. Load YOLO-Pose only when needed to make startup faster.
         self._pose_model: YOLO | None = None
         self._pose_model_path = "yolov8n-pose.pt"
 
@@ -257,7 +257,7 @@ class Perception:
         inference_confidence = min(firearm_min_confidence, generic_firearm_min_confidence)
         configured_firearm_confidence = self._vocabulary.firearm_min_confidence
         if self._vocabulary.firearms and configured_firearm_confidence is not None:
-            # YOLO deve poter rilevare anche le armi vicine alla soglia configurata.
+            # YOLO must also detect weapons near the configured threshold.
             inference_confidence = min(inference_confidence, configured_firearm_confidence)
         result = self._model.track(
             inference_frame,
@@ -334,8 +334,7 @@ class Perception:
             confidences = [confidences[i] for i in kept]
             raw_entity_ids = [raw_entity_ids[i] for i in kept]
         matched_entity_ids: set[int] = set()
-        # Assegna prima gli ID ai box più grandi, evitando che un frammento
-        # della stessa persona ne acquisisca la traccia.
+        # Assign IDs to larger boxes first, so a person fragment cannot take the track.
         assignment_order = sorted(
             range(len(xyxy_list)),
             key=lambda index: (
@@ -359,7 +358,7 @@ class Perception:
             )
         track_ids = [assigned_ids[index] for index in range(len(xyxy_list))]
 
-        # 1. Rilevamento automatico della porta solo per lo scenario Burglary
+        # 1. Automatic door detection for the Burglary scenario only.
         current_door_polygons: list[Polygon] = []
         if xyxy_list:
             if self._door_detection_enabled:
@@ -372,7 +371,7 @@ class Perception:
                         door_detections.append((box(x1, y1, x2, y2), confidence))
                 current_door_polygons = self._deduplicate_door_polygons(door_detections)
 
-        # La porta è fissa: la prima posizione individuata resta valida per tutto il video
+        # The door is fixed, so keep its first detected position for the whole video.
         if self._manual_door_locked:
             current_door_polygons = []
         elif current_door_polygons and not self._last_known_door_polygons:
@@ -381,7 +380,7 @@ class Perception:
 
         target_polygons = self._last_known_door_polygons
 
-        # FALLBACK VLM (GEMINI): solo sul primo frame, se YOLO e areas.json non individuano la porta
+        # Try Gemini on the first frame if YOLO and areas.json do not find the door.
         if (
             self._door_detection_enabled
             and not target_polygons
@@ -400,7 +399,7 @@ class Perception:
                         )
                     self._logged_dynamic_area_mode = True
 
-        # CONTROLLO BLOCCANTE: Se neanche il VLM è riuscito a rilevare la porta
+        # Stop if neither YOLO nor Gemini can find the door.
         if (
             self._door_detection_enabled
             and not target_polygons
@@ -422,7 +421,7 @@ class Perception:
                 f"{details}"
             )
 
-        # 2. Definizione delle aree attive per la percezione
+        # 2. Define the active areas for perception.
         active_areas: list[Area] = []
         if self._door_detection_enabled and target_polygons:
             for idx, door_poly in enumerate(target_polygons, start=1):
@@ -467,13 +466,13 @@ class Perception:
                     f"{round(x2 * 1000)},{round(y2 * 1000)})"
                 )
 
-        # Cache locale per YOLO-Pose (eseguito solo se necessario per questo frame)
+        # Cache YOLO-Pose results for this frame; run it only when needed.
         pose_results = None
         person_boxes: list[tuple[int, list[float]]] = []
         tool_boxes: list[tuple[int, list[float]]] = []
         face_covering_detections: list[tuple[str, list[float], float]] = []
 
-        # 3. Elaborazione persone e oggetti
+        # 3. Process people and objects.
         if boxes is not None and len(boxes) > 0:
             for local_index, (xyxy, cls_id) in enumerate(zip(xyxy_list, cls_list), start=1):
                 class_name = sanitize_atom(self._resolve_class_name(int(cls_id)))
@@ -517,7 +516,7 @@ class Perception:
                                 is_in_door_roi = True
                                 facts.append(f"person_at_entrance({object_id},{area.area_id})")
 
-                    # YOLO-Pose una sola volta per frame e solo per chi tocca la porta
+                    # Run YOLO-Pose once per frame, only when a person touches the door.
                     box_area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
                     if (
                         is_in_door_roi
@@ -592,8 +591,8 @@ class Perception:
             if person_id is not None:
                 record_face_covering(person_id, class_name, confidence)
 
-        # Recupera candidati grezzi utili per strumenti o persone con volto
-        # coperto, evitando di aggiungere copie delle rilevazioni già presenti.
+        # Add useful raw candidates for tools or people with covered faces,
+        # without copying detections that are already present.
         for raw_xyxy, class_id, confidence in raw_detection_candidates:
             class_name = sanitize_atom(self._resolve_class_name(class_id))
             person_face_covering_class = self._face_covering_class_for_person_prompt(
@@ -776,8 +775,7 @@ class Perception:
         top = cls._count_leading_true(dark_rows)
         bottom = cls._count_leading_true(dark_rows[::-1])
 
-        # Rimuovi i bordi scuri solo se presenti su entrambi i lati opposti,
-        # per non ritagliare un singolo bordo scuro della scena.
+        # Remove dark borders only when both opposite sides have them.
         if not cls._is_letterbox_pair(left, right, width):
             left = right = 0
         if not cls._is_letterbox_pair(top, bottom, height):
@@ -807,7 +805,7 @@ class Perception:
             interpolation=interpolation,
         )
 
-        # Offset e fattori inversi permettono di riportare i box sul frame originale.
+        # Use offsets and inverse scale factors to map boxes to the original frame.
         return inference_frame, (
             left,
             top,
@@ -1143,8 +1141,8 @@ class Perception:
             class_group,
             str(int(raw_id)),
         ) if raw_id is not None else None
-        # Per le persone il tracker può cambiare ID con occlusioni o posture
-        # accovacciate: il riaggancio usa la geometria anziché la mappa del tracker.
+        # A person's tracker ID can change after occlusion or crouching.
+        # Use geometry instead of the tracker map to match the person again.
         if entity_id is None and tracker_key is not None and class_group != "person":
             mapped_entity = self._tracker_entity_ids.get(tracker_key)
             if mapped_entity is not None and mapped_entity[0] not in matched_entity_ids:
@@ -1208,8 +1206,8 @@ class Perception:
                 )
                 if class_group == "person" and smaller / larger < self._PERSON_MIN_AREA_RATIO:
                     continue
-                # La contenibilità aiuta quando un box cambia dimensione;
-                # il rapporto minimo di area limita gli abbinamenti con frammenti.
+                # Box coverage helps when sizes change; the minimum area ratio
+                # limits matches with fragments.
                 if (
                     overlap >= 0.15
                     or distance <= max_distance
@@ -1458,8 +1456,8 @@ class Perception:
     def _interpolate_firearm_boxes(
         self, confirmed_frames: dict[str, set[int]]
     ) -> dict[int, list[tuple[list[float], float, float, int]]]:
-        # Interpolazione solo per il video annotato, tra rilevazioni confermate
-        # vicine e sovrapposte: non aggiunge fatti alla percezione o a DP-SR.
+        # Interpolate only for the annotated video, between nearby confirmed
+        # overlapping detections. This adds no facts for perception or DP-SR.
         max_gap = int(self._fps * 0.2)
         previous: dict[int, tuple[int, list[float]]] = {}
         estimated: dict[int, list[tuple[list[float], float, float, int]]] = {}
